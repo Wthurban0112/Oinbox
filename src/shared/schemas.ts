@@ -79,6 +79,8 @@ export const updateMailboxSchema = z.object({
   signature: z.string().max(20_000).optional(),
   autoReply: autoReplySchema.nullable().optional(),
   forwardTo: z.array(z.string().trim().max(254)).max(5).optional(),
+  aiAutoDraftEnabled: z.boolean().optional(),
+  customAiPrompt: z.string().max(8000).optional(),
 });
 
 export const aliasSchema = z.object({ localPart: z.string().trim().min(1).max(64), domainId: id });
@@ -196,3 +198,22 @@ export const noteSchema = z.object({ body: z.string().trim().min(1).max(5000) })
 export const blockSchema = z.object({ pattern: z.string().trim().min(3).max(254), mailboxId: id.nullable().optional() });
 export const destinationSchema = z.object({ email: z.string().trim().email().max(254) });
 export const trustedSenderSchema = z.object({ pattern: z.string().trim().min(3).max(254) });
+
+export const aiChatSchema = z.object({
+  mailboxId: id.nullable().optional(),
+  threadId: id.nullable().optional(),
+  messages: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().trim().min(1).max(16_000),
+      }),
+    )
+    .min(1)
+    .max(30),
+});
+
+export const aiDraftSchema = z.object({
+  instructions: z.string().trim().max(4000).optional(),
+  draftId: id.nullable().optional(),
+});

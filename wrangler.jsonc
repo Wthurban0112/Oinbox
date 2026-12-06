@@ -21,6 +21,9 @@
       "migrations_dir": "src/worker/db/migrations"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   // There is deliberately no R2 binding: R2 on a new account needs a payment method, and an R2
   // binding makes the Deploy button fail. Attachments are an opt-in that uses R2's S3 API.
   "triggers": {

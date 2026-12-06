@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useLocation, useNavigate, useParams, useSearchParams, Routes, Route } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { Inbox } from 'lucide-react';
+import { Inbox, Sparkles } from 'lucide-react';
 import { api, errorText, post } from '../../lib/api';
 import { fullDate } from '../../lib/format';
-import { cn } from '../../lib/utils';
+import { cn, storageGet, storageSet } from '../../lib/utils';
 import { withSignature, Composer, type ComposeState, type SendRequest } from './Composer';
 import { MailSidebar } from './MailSidebar';
 import { ThreadList } from './ThreadList';
 import { ThreadView } from './ThreadView';
+import { AiPanel } from './AiPanel';
 import { useMailboxes, useMailSync, useThreadActions, useThreads, useViewAction, useViewCount, type Action, type ActionOpts, type BulkProgress } from './data';
 import { useToast } from '../../components/ui/overlay';
+import { Button } from '../../components/ui/button';
 import { Kbd, PageSpinner } from '../../components/ui/misc';
 import type { ThreadSummary } from '../../lib/types';
 
@@ -73,6 +75,14 @@ function MailApp() {
   const { data: matchCount } = useViewCount(mailboxParam, view, wholeViewPossible && (pageAllSelected || allMatching));
   const [focusIndex, setFocusIndex] = useState(0);
   const [drawer, setDrawer] = useState(false);
+  const [aiOpen, setAiOpenState] = useState<boolean>(() => storageGet('oi.aiPanelOpen', false));
+  const setAiOpen = useCallback((next: boolean | ((v: boolean) => boolean)) => {
+    setAiOpenState((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next;
+      storageSet('oi.aiPanelOpen', value);
+      return value;
+    });
+  }, []);
   const [composers, setComposers] = useState<ComposeState[]>([]);
   const [replyRequest, setReplyRequest] = useState<{ kind: 'reply' | 'replyAll' | 'forward'; nonce: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -432,6 +442,8 @@ function MailApp() {
           onMenu={() => setDrawer(true)}
           onCompose={() => openCompose()}
           searchRef={searchRef}
+          aiOpen={aiOpen}
+          onToggleAi={() => setAiOpen((v) => !v)}
         />
       </section>
       <section className={cn('min-h-0 min-w-0 flex-1', threadId ? 'block' : 'hidden md:block')}>
@@ -445,6 +457,8 @@ function MailApp() {
             onOpenDraft={(s) => openCompose(s)}
             replyRequest={replyRequest}
             nav={nav}
+            aiOpen={aiOpen}
+            onToggleAi={() => setAiOpen((v) => !v)}
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center pb-10 text-center">
@@ -455,9 +469,34 @@ function MailApp() {
             <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5 text-[13px] text-muted">
               Press <Kbd>c</Kbd> to compose, <Kbd>/</Kbd> to search, <Kbd>?</Kbd> for shortcuts
             </div>
+            {!aiOpen && (
+              <Button size="sm" icon={<Sparkles className="h-3.5 w-3.5" />} className="mt-4" onClick={() => setAiOpen(true)}>
+                Open AI Assistant
+              </Button>
+            )}
           </div>
         )}
       </section>
+
+      {/* Collapsible AI Assistant side panel (docked on xl+, slide-over drawer on smaller viewports) */}
+      {aiOpen && (
+        <>
+          <div className="fixed inset-0 z-30 bg-scrim xl:hidden animate-fade-in" onClick={() => setAiOpen(false)} />
+          <aside className="fixed inset-y-0 right-0 z-40 w-[min(360px,100vw)] border-l border-border bg-surface shadow-pop xl:static xl:z-auto xl:w-[360px] xl:shrink-0 xl:shadow-none">
+            <AiPanel
+              mailboxParam={mailboxParam}
+              mailboxes={mailboxes}
+              threadId={threadId}
+              onClose={() => setAiOpen(false)}
+              onOpenDraft={(s) => openCompose(s)}
+              onSelectThread={(tid, mid) => {
+                const targetBox = mailboxParam === 'all' ? 'all' : String(mid);
+                navigate(`/mail/${targetBox}/allmail/${tid}`);
+              }}
+            />
+          </aside>
+        </>
+      )}
 
       <div className="pointer-events-none fixed right-0 bottom-0 z-30 flex items-end gap-3 px-2 sm:right-6">
         {composers.map((c) => (

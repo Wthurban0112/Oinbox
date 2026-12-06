@@ -19,13 +19,29 @@ let done: Promise<void> | null = null;
 
 // Once per isolate: one D1 round trip when nothing is pending.
 export function ensureMigrated(db: D1Database): Promise<void> {
-  return (done ??= migrate(db).then(
-    () => undefined,
-    (e) => {
-      done = null;
-      throw e;
-    },
-  ));
+  return (done ??= migrate(db)
+    .then(() => ensureAiColumns(db))
+    .then(
+      () => undefined,
+      (e) => {
+        done = null;
+        throw e;
+      },
+    ));
+}
+
+// Backwards-compatible safeguard for existing live D1 databases: ensure AI columns exist even if
+// d1_migrations bookkeeping was out of sync with the table schema.
+export async function ensureAiColumns(db: D1Database): Promise<void> {
+  const { results } = await db.prepare('PRAGMA table_info(mailboxes)').all<{ name: string }>();
+  if (!results?.length) return;
+  const cols = new Set(results.map((c) => c.name));
+  if (!cols.has('ai_auto_draft_enabled')) {
+    await db.prepare('ALTER TABLE mailboxes ADD COLUMN ai_auto_draft_enabled INTEGER NOT NULL DEFAULT 0').run().catch(() => undefined);
+  }
+  if (!cols.has('custom_ai_prompt')) {
+    await db.prepare("ALTER TABLE mailboxes ADD COLUMN custom_ai_prompt TEXT NOT NULL DEFAULT ''").run().catch(() => undefined);
+  }
 }
 
 async function appliedNames(db: D1Database): Promise<Set<string>> {

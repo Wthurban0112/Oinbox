@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlarmClock, Archive, CalendarClock, Check, ChevronDown, CircleCheck, Clock, Inbox, LoaderCircle, Mail, MailOpen, Menu as MenuIcon, OctagonAlert, Paperclip, RefreshCw, Search, SearchX, SquarePen, Star, Trash2, X } from 'lucide-react';
+import { AlarmClock, Archive, CalendarClock, Check, ChevronDown, CircleCheck, Clock, Inbox, LoaderCircle, Mail, MailOpen, Menu as MenuIcon, OctagonAlert, Paperclip, RefreshCw, Search, SearchX, Sparkles, SquarePen, Star, Trash2, X } from 'lucide-react';
 import { listDate } from '../../lib/format';
 import { ownAddresses, participantLabel, snoozePresets, VIEW_LABELS } from '../../lib/mail';
 import { cn, storageGet, storageSet } from '../../lib/utils';
@@ -48,6 +48,8 @@ export function ThreadList({
   onMenu,
   onCompose,
   searchRef,
+  aiOpen,
+  onToggleAi,
 }: {
   mailbox: string;
   view: string;
@@ -68,6 +70,8 @@ export function ThreadList({
   onMenu: () => void;
   onCompose: () => void;
   searchRef: React.RefObject<HTMLInputElement | null>;
+  aiOpen?: boolean;
+  onToggleAi?: () => void;
 }) {
   const q = useThreads(mailbox, view, query);
   const act = useThreadActions();
@@ -190,6 +194,22 @@ export function ThreadList({
               </span>
             )}
           </div>
+          {onToggleAi && (
+            <button
+              type="button"
+              onClick={onToggleAi}
+              aria-label={aiOpen ? 'Close AI Assistant' : 'Open AI Assistant'}
+              aria-pressed={!!aiOpen}
+              className={cn(
+                'grid h-10 w-10 shrink-0 place-items-center rounded-[10px] border transition-colors md:h-[34px] md:w-[34px] md:rounded-lg',
+                aiOpen
+                  ? 'border-primary/40 bg-primary-soft text-primary-text'
+                  : 'border-border bg-surface text-muted hover:border-border-strong hover:text-fg',
+              )}
+            >
+              <Sparkles className="h-[15px] w-[15px]" />
+            </button>
+          )}
           <button type="button" onClick={onCompose} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-primary text-primary-fg md:hidden" aria-label="Compose">
             <SquarePen className="h-[18px] w-[18px]" />
           </button>

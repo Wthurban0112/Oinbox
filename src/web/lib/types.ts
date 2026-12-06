@@ -38,10 +38,50 @@ export interface Mailbox {
   kind: 'personal' | 'shared';
   canSend: boolean;
   signature: string;
+  aiAutoDraftEnabled?: boolean;
   state: number;
   addresses: { id: number; address: string; isPrimary: boolean; displayName: string | null }[];
   labels: Label[];
   unread: Record<string, number>;
+}
+
+export interface AiStatus {
+  available: boolean;
+  model: string;
+}
+
+export interface AiSavedDraft {
+  draftId: number;
+  threadId: number;
+  mailboxId: number;
+  from: string;
+  to: Address[];
+  cc: Address[];
+  subject: string;
+  html: string;
+  text: string;
+}
+
+export interface AiThreadHit {
+  id: number;
+  mailboxId: number;
+  subject: string;
+  snippet: string;
+  lastMessageAt: number;
+  participants: Address[];
+}
+
+export interface AiToolCall {
+  name: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface AiChatResponse {
+  reply: string;
+  toolCalls: AiToolCall[];
+  draft: AiSavedDraft | null;
+  threads: AiThreadHit[];
 }
 
 export interface ThreadSummary {

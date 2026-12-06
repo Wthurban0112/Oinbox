@@ -15,6 +15,8 @@ export interface MailboxRow {
   signature: string;
   auto_reply: string | null;
   forward_to: string;
+  ai_auto_draft_enabled?: number;
+  custom_ai_prompt?: string;
   state: number;
   created_at: number;
 }
@@ -180,17 +182,27 @@ export async function setMembers(db: D1Database, mailboxId: number, members: { u
 export async function updateMailbox(
   db: D1Database,
   id: number,
-  patch: { displayName?: string; kind?: 'personal' | 'shared'; signature?: string; autoReply?: AutoReply | null; forwardTo?: string[] },
+  patch: {
+    displayName?: string;
+    kind?: 'personal' | 'shared';
+    signature?: string;
+    autoReply?: AutoReply | null;
+    forwardTo?: string[];
+    aiAutoDraftEnabled?: boolean;
+    customAiPrompt?: string;
+  },
 ): Promise<void> {
   const m = await getMailbox(db, id);
   await run(
     db,
-    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ? WHERE id = ?',
+    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, custom_ai_prompt = ? WHERE id = ?',
     patch.displayName?.trim() ?? m.display_name,
     patch.kind ?? m.kind,
     patch.signature === undefined ? m.signature : await sanitizeSignature(patch.signature),
     patch.autoReply === undefined ? m.auto_reply : patch.autoReply ? JSON.stringify(patch.autoReply) : null,
     patch.forwardTo === undefined ? m.forward_to : JSON.stringify(patch.forwardTo),
+    patch.aiAutoDraftEnabled === undefined ? (m.ai_auto_draft_enabled ?? 0) : patch.aiAutoDraftEnabled ? 1 : 0,
+    patch.customAiPrompt === undefined ? (m.custom_ai_prompt ?? '') : patch.customAiPrompt.trim().slice(0, 8000),
     id,
   );
 }
@@ -200,6 +212,8 @@ export function mailboxSettings(m: MailboxRow) {
     signature: m.signature,
     autoReply: parseJson<AutoReply | null>(m.auto_reply, null),
     forwardTo: parseJson<string[]>(m.forward_to, []),
+    aiAutoDraftEnabled: !!m.ai_auto_draft_enabled,
+    customAiPrompt: m.custom_ai_prompt ?? '',
   };
 }
 

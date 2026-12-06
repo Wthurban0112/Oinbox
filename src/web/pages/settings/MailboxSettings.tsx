@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { zipSync } from 'fflate';
-import { CalendarClock, Download, FileUp, Funnel, PenLine, Plus, Tag, Trash, Forward } from 'lucide-react';
+import { CalendarClock, Download, FileUp, Funnel, PenLine, Plus, Sparkles, Tag, Trash, Forward } from 'lucide-react';
 import { del, get, patch, post, put, api, errorText } from '../../lib/api';
 import { useAction, useInvalidate } from '../../lib/hooks';
 import { cleanSignature } from '../../lib/sanitize';
@@ -19,6 +19,8 @@ interface BoxSettings {
   signature: string;
   autoReply: { enabled: boolean; subject: string; body: string; startAt?: number | null; endAt?: number | null } | null;
   forwardTo: string[];
+  aiAutoDraftEnabled: boolean;
+  customAiPrompt: string;
   displayName: string;
   destinations: { address: string; verified: boolean }[];
 }
@@ -31,11 +33,12 @@ interface Filter {
   enabled: boolean;
 }
 
-export type MailSection = 'signature' | 'auto-reply' | 'forwarding' | 'labels' | 'filters' | 'import-export';
+export type MailSection = 'signature' | 'auto-reply' | 'ai-assistant' | 'forwarding' | 'labels' | 'filters' | 'import-export';
 
 export const MAIL_SECTIONS: { id: MailSection; label: string; description: string }[] = [
   { id: 'signature', label: 'Signature', description: 'Your sender name and the signature added to new messages and replies.' },
   { id: 'auto-reply', label: 'Auto-reply', description: "Answer incoming mail automatically, for example while you're away. Each sender gets it at most once every 4 days; mailing lists never do." },
+  { id: 'ai-assistant', label: 'AI Assistant', description: 'Control Workers AI auto-drafting and custom tone or business instructions for this mailbox.' },
   { id: 'forwarding', label: 'Forwarding', description: 'Keep a copy here and forward every message to another address. Forwarding goes through Cloudflare, not your sending quota.' },
   { id: 'labels', label: 'Labels', description: 'Organize conversations. Filters can apply labels automatically.' },
   { id: 'filters', label: 'Filters', description: 'Rules applied to new mail as it arrives, in order.' },
@@ -70,6 +73,7 @@ export function MailboxSettings({ section }: { section: MailSection }) {
       />
       {section === 'signature' && <Signature box={box} key={box.id} />}
       {section === 'auto-reply' && <AutoReply box={box} key={box.id} />}
+      {section === 'ai-assistant' && <AiAssistant box={box} key={box.id} />}
       {section === 'forwarding' && <Forwarding box={box} key={box.id} />}
       {section === 'labels' && <Labels box={box} key={box.id} />}
       {section === 'filters' && <Filters box={box} key={box.id} />}
@@ -156,6 +160,67 @@ function AutoReply({ box }: { box: Mailbox }) {
         <p className="text-xs text-muted">Auto-replies are sent through your sending provider and count toward its limits.</p>
         <div className="flex justify-end">
           <Button variant="primary" disabled={!box.canSend} loading={busy === 'auto'} onClick={() => save('auto', { autoReply: { ...reply, body: reply.body } }, reply.enabled ? 'Auto-reply is on' : 'Saved')}>
+            Save
+          </Button>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+function AiAssistant({ box }: { box: Mailbox }) {
+  const { s, setS, save, busy } = useBoxSettings(box);
+  if (!s) return <PageSpinner />;
+  return (
+    <Card>
+      <CardHeader
+        icon={<Sparkles className="h-5 w-5" />}
+        title="Auto-draft incoming replies"
+        description={
+          !box.canSend
+            ? 'You can read this inbox but not change its AI drafting settings.'
+            : s.aiAutoDraftEnabled
+              ? 'On. Incoming emails automatically get a reply saved in Drafts. Save to apply changes.'
+              : 'Off. No Workers AI neurons are used on inbound mail for this address.'
+        }
+        action={
+          <Switch
+            checked={!!s.aiAutoDraftEnabled}
+            onChange={(v) => setS({ ...s, aiAutoDraftEnabled: v })}
+            disabled={!box.canSend}
+            label="AI auto-draft"
+          />
+        }
+      />
+      <div className="space-y-4 p-5">
+        <Alert tone="neutral">
+          Draft-only by design: Workers AI saves suggested replies into your Drafts folder for review and never sends emails automatically. Bulk mail, mailing lists, no-reply addresses, and suspected prompt-injection attempts are skipped.
+        </Alert>
+        <Field
+          label="Custom AI instructions"
+          hint="Optional tone, business context, FAQs, or sign-off rules applied to both inbound auto-drafts and the AI Assistant side panel for this mailbox."
+        >
+          <Textarea
+            value={s.customAiPrompt ?? ''}
+            onChange={(e) => setS({ ...s, customAiPrompt: e.target.value })}
+            rows={6}
+            disabled={!box.canSend}
+            placeholder="Example: You are replying on behalf of Acme Support. Keep replies friendly and concise. Mention that business hours are Mon–Fri 9am–5pm PT, and sign off as 'Best, Alex'."
+          />
+        </Field>
+        <div className="flex justify-end">
+          <Button
+            variant="primary"
+            disabled={!box.canSend}
+            loading={busy === 'ai'}
+            onClick={() =>
+              save(
+                'ai',
+                { aiAutoDraftEnabled: !!s.aiAutoDraftEnabled, customAiPrompt: s.customAiPrompt ?? '' },
+                s.aiAutoDraftEnabled ? 'AI auto-drafting enabled' : 'AI settings saved',
+              )
+            }
+          >
             Save
           </Button>
         </div>

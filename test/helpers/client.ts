@@ -65,7 +65,7 @@ export interface Delivery {
   forwarded: string[];
 }
 
-export async function deliver(raw: string, envelope: { from: string; to: string }): Promise<Delivery> {
+export async function deliver(raw: string, envelope: { from: string; to: string }, envOverride: Partial<Env> = {}): Promise<Delivery> {
   const bytes = new TextEncoder().encode(raw.replace(/\r?\n/g, '\r\n'));
   const result: Delivery = { rejected: null, forwarded: [] };
   const message = {
@@ -83,7 +83,7 @@ export async function deliver(raw: string, envelope: { from: string; to: string 
     async reply() {},
   } as unknown as ForwardableEmailMessage;
   const ctx = createExecutionContext();
-  await worker.email!(message, env, ctx);
+  await worker.email!(message, { ...env, ...envOverride }, ctx);
   await waitOnExecutionContext(ctx);
   return result;
 }

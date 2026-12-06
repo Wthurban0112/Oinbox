@@ -31,6 +31,7 @@ import {
   ReplyAll,
   RotateCw,
   ShieldCheck,
+  Sparkles,
   Star,
   StickyNote,
   Tag,
@@ -91,6 +92,8 @@ export function ThreadView({
   onOpenDraft,
   replyRequest,
   nav,
+  aiOpen,
+  onToggleAi,
 }: {
   threadId: number;
   mailboxes: Mailbox[];
@@ -99,6 +102,8 @@ export function ThreadView({
   onOpenDraft: (s: ComposeState) => void;
   replyRequest: { kind: ReplyKind; nonce: number } | null;
   nav?: ThreadNav;
+  aiOpen?: boolean;
+  onToggleAi?: () => void;
 }) {
   const { data, isLoading, error } = useThread(threadId);
   const act = useThreadActions();
@@ -270,6 +275,14 @@ export function ThreadView({
           </>
         )}
         <IconButton label={t.starred ? 'Unstar' : 'Star'} shortcut="S" onClick={() => run(t.starred ? 'unstar' : 'star', {}, undefined, false)} icon={<Star className={cn(t.starred && 'fill-[oklch(0.78_0.16_78)] text-[oklch(0.78_0.16_78)]')} />} />
+        {onToggleAi && (
+          <IconButton
+            label={aiOpen ? 'Close AI Assistant' : 'Open AI Assistant'}
+            onClick={onToggleAi}
+            icon={<Sparkles className={cn(aiOpen && 'text-primary-text')} />}
+            className={cn(aiOpen && 'bg-primary-soft text-primary-text')}
+          />
+        )}
       </div>
 
       {/* Mobile toolbar: 44px targets, the rest in More */}
@@ -279,6 +292,14 @@ export function ThreadView({
         {archiveButton(mobileIcon)}
         {deleteButton(mobileIcon)}
         {snoozeMenu(true)}
+        {onToggleAi && (
+          <IconButton
+            label={aiOpen ? 'Close AI Assistant' : 'Open AI Assistant'}
+            onClick={onToggleAi}
+            icon={<Sparkles className={cn(aiOpen && 'text-primary-text')} />}
+            className={cn(mobileIcon, aiOpen && 'bg-primary-soft text-primary-text')}
+          />
+        )}
         {isShared && <AssignMenu mobile assignedTo={t.assignedTo} mailboxId={t.mailboxId} onAssign={(userId) => run('assign', { userId }, userId ? 'Assigned' : 'Unassigned', false)} />}
         <Menu trigger={({ onClick }) => <IconButton label="More" onClick={onClick} icon={<Ellipsis />} className={mobileIcon} />}>
           <MenuItem icon={<Star />} onClick={() => run(t.starred ? 'unstar' : 'star', {}, undefined, false)}>

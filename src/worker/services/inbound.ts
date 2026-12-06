@@ -24,6 +24,7 @@ import { applyFilters, loadFilters, type FilterActions } from './filters';
 import { counterStmt, dailyStatStmt, inboundLogStmt, logInbound } from './stats';
 import { bumpState, type AutoReply } from './mailboxes';
 import { maybeAutoReply } from './autoreply';
+import { maybeAutoDraft } from './ai';
 import { noteSenderStmt, senderDomain } from './sender-logos';
 
 export interface Recipient {
@@ -419,15 +420,30 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
     threaded: !!thread,
   });
 
-  if (!spamReason && o.message) await sideEffects(c, o, mailboxId, threadId, p, actions);
+  if (!spamReason && o.message) await sideEffects(c, o, mailboxId, threadId, messageId, p, actions);
   return { status: spamReason ? 'spam' : 'delivered', messageId, threadId };
 }
 
-async function sideEffects(c: Context, o: IngestOptions, mailboxId: number, threadId: number, p: ParsedMessage, actions: FilterActions): Promise<void> {
+async function sideEffects(
+  c: Context,
+  o: IngestOptions,
+  mailboxId: number,
+  threadId: number,
+  messageId: number,
+  p: ParsedMessage,
+  actions: FilterActions,
+): Promise<void> {
   const { env } = c;
-  const mailbox = await first<{ forward_to: string; auto_reply: string | null; address: string; display_name: string }>(
+  const mailbox = await first<{
+    forward_to: string;
+    auto_reply: string | null;
+    address: string;
+    display_name: string;
+    ai_auto_draft_enabled?: number;
+    custom_ai_prompt?: string;
+  }>(
     env.DB,
-    'SELECT forward_to, auto_reply, address, display_name FROM mailboxes WHERE id = ?',
+    'SELECT forward_to, auto_reply, address, display_name, ai_auto_draft_enabled, custom_ai_prompt FROM mailboxes WHERE id = ?',
     mailboxId,
   );
   if (!mailbox) return;
@@ -453,6 +469,21 @@ async function sideEffects(c: Context, o: IngestOptions, mailboxId: number, thre
       maybeAutoReply(env, c.settings, { id: mailboxId, address: mailbox.address, displayName: mailbox.display_name }, autoReply, p, threadId).catch((e) =>
         logError('autoreply.failed', e),
       ),
+    );
+  }
+  if (mailbox.ai_auto_draft_enabled && env.AI && o.ctx) {
+    o.ctx.waitUntil(
+      maybeAutoDraft(
+        env,
+        {
+          id: mailboxId,
+          address: mailbox.address,
+          displayName: mailbox.display_name,
+          customPrompt: mailbox.custom_ai_prompt ?? '',
+          aiAutoDraftEnabled: true,
+        },
+        { messageId, threadId, parsed: p, deliveredTo: o.rcpt },
+      ).catch((e) => logError('ai.autodraft_failed', e, { mailboxId, threadId })),
     );
   }
 }
