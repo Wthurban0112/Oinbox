@@ -31,6 +31,7 @@ No per-seat fees, no servers to run, no vendor holding your mail.
 - [Why OpenInbox](#why-openinbox)
 - [Who it's for](#who-its-for)
 - [Features](#features)
+- [AI Assistant](#ai-assistant)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Deploy](#deploy)
@@ -86,6 +87,12 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 - Domain health checks with one-click repair. DNS records (SPF, DKIM, DMARC) are written for you.
 - A sender logo per domain ([BIMI](https://bimigroup.org/)): upload a square SVG and OpenInbox hosts it and writes the `default._bimi` record.
 
+**AI Assistant (Workers AI)**
+- Collapsible AI side panel to summarize threads, search your own mailboxes, and generate or refine reply drafts.
+- Optional per-mailbox inbound auto-drafting (`off` by default) with custom per-mailbox AI instructions.
+- Draft-only by design: replies are saved into **Drafts** for human review and never sent automatically.
+- Prompt-injection scanning on inbound mail and strict multi-tenant isolation across users and mailboxes.
+
 **Security**
 - HTML mail is sanitized and sandboxed, and remote images are blocked until you allow them.
 - Mail that fails SPF, DKIM or DMARC goes to Spam.
@@ -131,8 +138,28 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 | **Cloudflare Email Routing** | Receives mail for your domains and hands it to the Worker |
 | **One Worker** | Runs the web app, the API, inbound mail handling and scheduled jobs |
 | **One D1 database** | Stores mailboxes, messages, users and settings |
+| **Cloudflare Workers AI** | Powers the collapsible AI side panel and optional per-mailbox inbound auto-drafting |
 | **A sending provider** | Delivers outgoing mail (Resend, Brevo, Mailjet, Cloudflare or SMTP), with fallback between them |
 | **R2 (optional)** | Keeps large attachments |
+
+## AI Assistant
+
+This fork infuses AI email assistant capabilities inspired by [cloudflare/agentic-inbox](https://github.com/cloudflare/agentic-inbox) directly into OpenInbox's D1 database, multi-user authentication, and UI—with **no extra secrets or manual CLI migrations required**.
+
+### Capabilities
+
+- **Collapsible AI Side Panel:** Open the **✨** button next to the search bar or in any thread toolbar to:
+  - Summarize the active conversation and extract action items.
+  - Search across your own accessible mailboxes with clickable thread results.
+  - Generate or refine reply drafts and open them straight into the composer.
+- **Opt-In Inbound Auto-Drafting:** Configure per mailbox in **Account menu → Mail settings → AI Assistant** (`/settings/ai-assistant`):
+  - **Auto-draft incoming replies** (`ai_auto_draft_enabled`, default `false`) so Workers AI neurons are only spent on mailboxes you choose.
+  - **Custom AI instructions** (`custom_ai_prompt`) for per-mailbox tone, business hours, FAQs, and sign-off rules.
+- **Safety & Multi-Tenant Isolation:**
+  - **Draft-only:** Auto-drafts and assistant drafts are saved to OpenInbox's `Drafts` for human review and are never sent automatically.
+  - **Prompt-injection protection:** Inbound mail is scanned fail-closed before auto-drafting; bulk mail, mailing lists, and `no-reply` addresses are skipped automatically.
+  - **Strict access control:** Every AI route and tool call verifies the signed-in user's session and filters strictly by `mailbox_members`.
+- **Model Configuration:** Uses `@cf/moonshotai/kimi-k2.5` by default via Cloudflare's native `AI` binding. To use a different Workers AI model, set an optional `AI_MODEL` environment variable on your Worker (no code changes needed).
 
 ## Deploy
 
@@ -204,6 +231,7 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 | Worker requests | 100,000 / day per account |
 | D1 storage | 500 MB, roughly 50,000–100,000 messages |
 | Incoming message size | 25 MB |
+| Workers AI | 10,000 Neurons / day per account |
 | Sending | Resend 100/day, Brevo 300/day, Mailjet 200/day; Cloudflare 3,000/month on Workers Paid |
 
 Mail is stored text-only by default, and attachments are kept only on messages under 950 KB. To keep every attachment, turn on R2 storage in **Admin → Integrations → Attachments**. R2 has a 10 GB free tier, but Cloudflare requires a payment method on the account first.
@@ -244,7 +272,7 @@ If your copy was created before automatic updates were removed, its workflow sti
 These are planned or in progress and are **not available yet**:
 
 - [ ] **Inbox API:** a REST API with per-user API keys to list, read, search and send mail, so apps, scripts and automations can use your mailboxes.
-- [ ] **AI email writing** with [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/): draft replies, rewrite or shorten text, change tone and summarize long threads, using Workers AI's free daily allowance in your own account.
+- [x] **AI email writing** with [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/): collapsible side panel to summarize threads, search mailboxes, and draft/refine replies, plus opt-in per-mailbox inbound auto-drafting.
 - [ ] **Webhooks** for incoming mail.
 
 Ideas and pull requests for any of these are welcome.
