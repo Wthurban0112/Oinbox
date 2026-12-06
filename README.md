@@ -250,9 +250,34 @@ You are responsible for the mail you send. The OpenInbox maintainers accept no l
 
 ## Updating
 
-Updates are manual: your instance only changes when you choose to update it. When the admin overview shows a new version, read its release notes, then in your copy of the repo on GitHub run **Actions → Sync upstream → Run workflow**. Cloudflare redeploys automatically, and the Worker applies any database migrations itself.
+Updates from upstream [`sums001/OpenInbox`](https://github.com/sums001/OpenInbox) are manual and use a **3-way Git merge** so your AI Assistant features and customizations are never overwritten or deleted.
 
-If your copy was created before automatic updates were removed, its workflow still has a weekly schedule. Once it has synced to a version with this change, those scheduled runs do nothing; you can also delete the `schedule:` lines from `.github/workflows/sync-upstream.yml`.
+### Option 1: GitHub Actions (opens a Pull Request)
+1. In GitHub, open **Actions → Sync upstream → Run workflow**.
+2. Leave `ref` as `main` (or enter a specific tag/branch) and optionally check **dry_run** to preview incoming upstream commits first.
+3. When run normally, the workflow creates a `sync/upstream-...` branch, performs a 3-way Git merge, runs `lint`, `typecheck`, `test`, and `build`, and opens a **Pull Request** into `main`.
+4. Review and merge the PR — Cloudflare Workers redeploys automatically and applies any new D1 migrations on startup.
+
+*(Note: in **Settings → Actions → General → Workflow permissions**, ensure **Allow GitHub Actions to create and approve pull requests** is enabled.)*
+
+### Option 2: Local Git CLI (also used to resolve merge conflicts)
+```bash
+# Preview incoming upstream commits without changing branches
+npm run sync:upstream -- --check
+
+# Create a sync/upstream-... branch and merge upstream/main (or pass a tag like v1.2.0)
+npm run sync:upstream
+```
+If upstream changed lines that overlap with Oinbox AI edits, Git pauses on the sync branch and prints the exact conflicted files:
+```bash
+# 1. Resolve the listed files in your editor
+# 2. Complete the merge commit and verify
+git add -A && git commit
+npm run lint && npm run typecheck && npm test && npm run build
+
+# 3. Push the sync branch and open a PR (or merge into main)
+git push -u origin HEAD
+```
 
 > [!NOTE]
 > Don't click the Deploy button again to update. It creates a second, separate instance.

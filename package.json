@@ -21,7 +21,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
-    "fixtures": "node scripts/make-fixtures.mjs"
+    "fixtures": "node scripts/make-fixtures.mjs",
+    "sync:upstream": "node scripts/sync-upstream.mjs"
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.3.0",
