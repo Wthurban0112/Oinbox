@@ -320,6 +320,8 @@ WORKER_NAME=openinbox
 
 ### Security
 
+we promise to add more updates as times goes on 
+
 Report security issues privately through GitHub's **Security → Report a vulnerability**, not in a public issue.
 
 ## License
