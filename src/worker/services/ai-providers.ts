@@ -11,7 +11,7 @@ import { logError } from '../lib/log';
 import { dayKey } from '../lib/time';
 import { AI_PROVIDER_INFO, type AiProviderType } from '../../shared/constants';
 
-export const DEFAULT_AI_MODEL = '@cf/moonshotai/kimi-k2.5';
+export const DEFAULT_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 
 export interface AiChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';

@@ -159,7 +159,7 @@ This fork infuses AI email assistant capabilities inspired by [cloudflare/agenti
   - **Draft-only:** Auto-drafts and assistant drafts are saved to OpenInbox's `Drafts` for human review and are never sent automatically.
   - **Prompt-injection protection:** Inbound mail is scanned fail-closed before auto-drafting; bulk mail, mailing lists, and `no-reply` addresses are skipped automatically.
   - **Strict access control:** Every AI route and tool call verifies the signed-in user's session and filters strictly by `mailbox_members`.
-- **Multi-Provider AI Integrations & Usage Tracking:** Works out of the box with Cloudflare Workers AI (`@cf/moonshotai/kimi-k2.5`)—or connect **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, or any **Custom OpenAI-compatible API** in **Admin → Integrations → AI providers**, with encrypted API keys, fallback order, optional daily/monthly request caps, and live request + token usage meters. You can also override the built-in Workers AI model from **Admin → Settings → AI Assistant** (or the optional `AI_MODEL` Worker variable).
+- **Multi-Provider AI Integrations & Usage Tracking:** Works out of the box with Cloudflare Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`)—or connect **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, or any **Custom OpenAI-compatible API** in **Admin → Integrations → AI providers**, with encrypted API keys, fallback order, optional daily/monthly request caps, and live request + token usage meters. You can also override the built-in Workers AI model from **Admin → Settings → AI Assistant** (or the optional `AI_MODEL` Worker variable).
 
 ## Deploy
 

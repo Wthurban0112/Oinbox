@@ -112,7 +112,7 @@ export const AI_PROVIDER_INFO: Record<AiProviderType, {
   cloudflare: {
     label: 'Workers AI',
     website: 'https://developers.cloudflare.com/workers-ai/',
-    defaultModel: '@cf/moonshotai/kimi-k2.5',
+    defaultModel: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     defaultBaseUrl: '',
     freeTier: '10,000 Neurons/day free',
     needsKey: false,
@@ -148,7 +148,7 @@ export const AI_PROVIDER_INFO: Record<AiProviderType, {
   openrouter: {
     label: 'OpenRouter',
     website: 'https://openrouter.ai/keys',
-    defaultModel: 'moonshotai/kimi-k2.5',
+    defaultModel: 'openai/gpt-4o-mini',
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
     freeTier: 'Free & paid models',
     needsKey: true,

@@ -28,11 +28,13 @@ interface InstanceSettings {
 }
 
 const AI_MODEL_PRESETS = [
-  { value: '', label: 'Default (@cf/moonshotai/kimi-k2.5)' },
-  { value: '@cf/moonshotai/kimi-k2.5', label: 'Kimi K2.5 (@cf/moonshotai/kimi-k2.5)' },
+  { value: '', label: 'Default (@cf/meta/llama-3.3-70b-instruct-fp8-fast)' },
   { value: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast (@cf/meta/llama-3.3-70b-instruct-fp8-fast)' },
+  { value: '@cf/zai-org/glm-5.3-flash', label: 'GLM 5.3 Flash (@cf/zai-org/glm-5.3-flash)' },
   { value: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B (@cf/meta/llama-4-scout-17b-16e-instruct)' },
-  { value: '@cf/meta/llama-3.1-8b-instruct-fast', label: 'Llama 3.1 8B Fast (@cf/meta/llama-3.1-8b-instruct-fast)' },
+  { value: '@cf/qwen/qwen3-30b-a3b-fp8', label: 'Qwen 3 30B (@cf/qwen/qwen3-30b-a3b-fp8)' },
+  { value: '@cf/google/gemma-4-26b-a4b-it', label: 'Gemma 4 26B (@cf/google/gemma-4-26b-a4b-it)' },
+  { value: '@cf/meta/llama-3.1-8b-instruct-fp8', label: 'Llama 3.1 8B FP8 (@cf/meta/llama-3.1-8b-instruct-fp8)' },
 ];
 
 export function AdminSettingsPage() {
@@ -197,8 +199,8 @@ function AiAssistantSettings() {
           </Select>
         </Field>
         {customMode ? (
-          <Field label="Custom model ID" hint="Any Cloudflare Workers AI chat model ID (e.g. @cf/moonshotai/kimi-k2.5).">
-            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="@cf/moonshotai/kimi-k2.5" className="font-mono text-[13px]" />
+          <Field label="Custom model ID" hint="Any Cloudflare Workers AI chat model ID (e.g. @cf/zai-org/glm-5.3-flash).">
+            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="@cf/zai-org/glm-5.3-flash" className="font-mono text-[13px]" />
           </Field>
         ) : (
           <div className="flex flex-col justify-center gap-1.5 rounded-lg border border-border bg-surface-2/60 px-3.5 py-2.5 text-xs text-muted">

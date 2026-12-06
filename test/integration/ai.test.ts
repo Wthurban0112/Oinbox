@@ -311,7 +311,7 @@ describe('AI email assistant', () => {
     expect(before.aiAvailable).toBe(true);
     expect(before.aiEffectiveModel).toBe(DEFAULT_AI_MODEL);
 
-    const chosenModel = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+    const chosenModel = '@cf/zai-org/glm-5.3-flash';
     await admin.patch('/api/admin/settings', { aiModel: chosenModel });
     const after = await admin.get('/api/admin/settings');
     expect(after.aiModel).toBe(chosenModel);

@@ -34,7 +34,7 @@ import {
 } from './ai-providers';
 
 export { DEFAULT_AI_MODEL, activeAiStatus };
-export const INJECTION_SCANNER_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
+export const INJECTION_SCANNER_MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8';
 
 const NO_REPLY = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|bounces|notifications?)([+.-]|@)/i;
 
