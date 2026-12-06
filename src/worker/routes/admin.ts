@@ -5,6 +5,8 @@ import type { AppBindings } from '../types';
 import { body, intParam } from '../lib/validate';
 import {
   addDomainSchema,
+  aiProviderPatchSchema,
+  aiProviderSchema,
   aliasSchema,
   appDomainSchema,
   logoUrlSchema,
@@ -82,7 +84,8 @@ import { checkPermissions, listZones, verifyToken, zoneAccess } from '../cloudfl
 import { createDestination, deleteDestination, disableRule, listDestinations, listRules } from '../cloudflare/email-routing';
 import { R2S3Store, type R2Config } from '../storage/r2';
 import { detectWorker } from '../cloudflare/workers';
-import { DEFAULT_AI_MODEL, resolveAiModel } from '../services/ai';
+import { activeAiStatus, DEFAULT_AI_MODEL } from '../services/ai';
+import { connectAiProvider, deleteAiProvider, listAiProviders, testAiProvider, updateAiProvider } from '../services/ai-providers';
 
 export const admin = new Hono<AppBindings>();
 
@@ -534,10 +537,38 @@ admin.post('/storage/mode', async (c) => {
   return c.json({ ok: true });
 });
 
+// AI providers -------------------------------------------------------------------------------------
+
+admin.get('/ai-providers', async (c) => c.json(await listAiProviders(c.env, await settingsOf(c))));
+
+admin.post('/ai-providers', async (c) => {
+  const input = await body(c, aiProviderSchema);
+  const r = await connectAiProvider(c.env, input);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'ai_provider.connected', target: String(r.id), details: { type: input.type, model: input.model }, ip: clientIp(c) });
+  return c.json(r);
+});
+
+admin.patch('/ai-providers/:id', async (c) => {
+  const id = intParam(c, 'id');
+  await updateAiProvider(c.env, id, await body(c, aiProviderPatchSchema));
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'ai_provider.updated', target: String(id), ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
+admin.post('/ai-providers/:id/test', async (c) => c.json(await testAiProvider(c.env, intParam(c, 'id'))));
+
+admin.delete('/ai-providers/:id', async (c) => {
+  const id = intParam(c, 'id');
+  await deleteAiProvider(c.env, id);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'ai_provider.deleted', target: String(id), ip: clientIp(c) });
+  return c.json({ ok: true });
+});
+
 // Settings -----------------------------------------------------------------------------------------
 
 admin.get('/settings', async (c) => {
   const s = await settingsOf(c);
+  const aiStatus = await activeAiStatus(c.env, s);
   return c.json({
     instanceName: s.instanceName,
     maxInboundMb: s.maxInboundMb,
@@ -548,8 +579,8 @@ admin.get('/settings', async (c) => {
     senderLogos: s.senderLogos,
     appUrl: s.appUrl,
     aiModel: s.aiModel,
-    aiAvailable: Boolean(c.env.AI),
-    aiEffectiveModel: resolveAiModel(c.env, s),
+    aiAvailable: aiStatus.available,
+    aiEffectiveModel: aiStatus.model,
     aiDefaultModel: DEFAULT_AI_MODEL,
     version: __APP_VERSION__,
     keyRotation: !!c.env.ENCRYPTION_KEY_PREVIOUS,
@@ -578,6 +609,11 @@ admin.post('/reencrypt', async (c) => {
   const providers = await all<{ id: number; config: string; webhook_secret: string | null }>(db, 'SELECT id, config, webhook_secret FROM providers');
   for (const p of providers) {
     await run(db, 'UPDATE providers SET config = ?, webhook_secret = ? WHERE id = ?', await encrypt(env, await decrypt(env, p.config)), p.webhook_secret ? await encrypt(env, await decrypt(env, p.webhook_secret)) : null, p.id);
+    count++;
+  }
+  const aiProviders = await all<{ id: number; type: string; config: string }>(db, "SELECT id, type, config FROM ai_providers WHERE type != 'cloudflare' AND config != '{}'");
+  for (const ap of aiProviders) {
+    await run(db, 'UPDATE ai_providers SET config = ? WHERE id = ?', await encrypt(env, await decrypt(env, ap.config)), ap.id);
     count++;
   }
   const users = await all<{ id: number; totp_secret: string }>(db, 'SELECT id, totp_secret FROM users WHERE totp_secret IS NOT NULL');

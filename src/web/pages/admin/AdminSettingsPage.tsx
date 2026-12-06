@@ -204,9 +204,14 @@ function AiAssistantSettings() {
           <div className="flex flex-col justify-center gap-1.5 rounded-lg border border-border bg-surface-2/60 px-3.5 py-2.5 text-xs text-muted">
             <span className="font-medium text-fg">Per-inbox auto-drafting &amp; custom prompts</span>
             <span>Auto-drafting is opt-in per address so you control Workers AI neuron usage.</span>
-            <Link to="/admin/inboxes" className="mt-0.5 inline-flex items-center gap-1 font-medium text-primary-text hover:underline">
-              Configure inboxes <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
+            <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-1">
+              <Link to="/admin/integrations#ai" className="inline-flex items-center gap-1 font-medium text-primary-text hover:underline">
+                AI providers &amp; usage <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+              <Link to="/admin/inboxes" className="inline-flex items-center gap-1 font-medium text-primary-text hover:underline">
+                Configure inboxes <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
           </div>
         )}
       </div>

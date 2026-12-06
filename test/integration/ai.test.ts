@@ -343,4 +343,81 @@ describe('AI email assistant', () => {
     const draftMsgs = calls[1].input.messages as Array<{ role: string; content: string }>;
     expect(draftMsgs[0].content).toContain('Reply as Billing Team.');
   });
+
+  it('connects custom OpenAI-compatible AI providers, tracks request/token usage, and falls back when daily limit is hit', async () => {
+    const { ai, calls } = makeMockAi(() => ({
+      choices: [{ message: { role: 'assistant', content: 'Fallback Workers AI summary.' } }],
+      usage: { prompt_tokens: 40, completion_tokens: 15 },
+    }));
+
+    const origFetch = globalThis.fetch;
+    let customCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === 'https://llm.custom.test/v1/chat/completions') {
+        customCalls++;
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: 'Custom API summary.' } }],
+            usage: { prompt_tokens: 100, completion_tokens: 50 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return origFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const admin = new Client({ AI: ai });
+      await setupInstance(admin);
+      await deliver(
+        email({ from: 'Alex <alex@outside.test>', to: 'admin@example.com', subject: 'Hello', body: 'Quick status update please.' }),
+        { from: 'alex@outside.test', to: 'admin@example.com' },
+      );
+      const thread = (await admin.get('/api/threads?view=inbox')).threads[0];
+
+      // Connect custom OpenAI-compatible provider with dailyLimit = 1
+      const connected = await admin.post('/api/admin/ai-providers', {
+        type: 'custom',
+        name: 'My Groq Gateway',
+        model: 'llama-3.3-70b-versatile',
+        config: { baseUrl: 'https://llm.custom.test/v1', apiKey: 'gsk_secret_1234567890' },
+        dailyLimit: 1,
+      });
+      expect(connected.ok).toBe(true);
+      expect(customCalls).toBe(1); // test call during connect
+
+      const listed1 = await admin.get('/api/admin/ai-providers');
+      expect(listed1.providers).toHaveLength(1);
+      expect(listed1.providers[0].config.apiKey).toContain('••••');
+      expect(listed1.providers[0].config.apiKey).not.toContain('secret');
+      expect(listed1.providers[0].isDefault).toBe(true);
+
+      // First summarize uses the custom provider and records usage
+      const sum1 = await admin.post(`/api/ai/threads/${thread.id}/summarize`, {});
+      expect(sum1.summary).toBe('Custom API summary.');
+
+      const listed2 = await admin.get('/api/admin/ai-providers');
+      expect(listed2.providers[0].usedToday).toBe(1);
+      expect(listed2.providers[0].tokensToday).toBe(150);
+
+      // Second summarize hits dailyLimit=1 on custom provider and falls back to built-in Workers AI
+      const sum2 = await admin.post(`/api/ai/threads/${thread.id}/summarize`, {});
+      expect(sum2.summary).toBe('Fallback Workers AI summary.');
+      expect(calls).toHaveLength(1);
+
+      const listed3 = await admin.get('/api/admin/ai-providers');
+      expect(listed3.builtIn.usedToday).toBe(1);
+      expect(listed3.builtIn.tokensToday).toBe(55);
+
+      // Test & delete provider
+      const tested = await admin.post(`/api/admin/ai-providers/${connected.id}/test`, {});
+      expect(tested.ok).toBe(true);
+      await admin.del(`/api/admin/ai-providers/${connected.id}`);
+      const listed4 = await admin.get('/api/admin/ai-providers');
+      expect(listed4.providers).toHaveLength(0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

@@ -1,6 +1,6 @@
 // Request validation shared by the Worker (enforced) and the web app (form hints).
 import { z } from 'zod';
-import { LABEL_COLORS, PROVIDER_TYPES } from './constants';
+import { AI_PROVIDER_TYPES, LABEL_COLORS, PROVIDER_TYPES } from './constants';
 
 export const address = z.object({ name: z.string().max(200).default(''), address: z.string().trim().min(3).max(254) });
 const id = z.coerce.number().int().positive();
@@ -217,4 +217,23 @@ export const aiChatSchema = z.object({
 export const aiDraftSchema = z.object({
   instructions: z.string().trim().max(4000).optional(),
   draftId: id.nullable().optional(),
+});
+
+export const aiProviderSchema = z.object({
+  type: z.enum(AI_PROVIDER_TYPES),
+  name: z.string().trim().max(60).optional(),
+  model: z.string().trim().min(1).max(160).optional(),
+  config: z.record(z.string(), z.unknown()).default({}),
+  dailyLimit: z.number().int().min(0).nullable().optional(),
+  monthlyLimit: z.number().int().min(0).nullable().optional(),
+});
+
+export const aiProviderPatchSchema = z.object({
+  name: z.string().trim().min(1).max(60).optional(),
+  model: z.string().trim().min(1).max(160).optional(),
+  config: z.record(z.string(), z.unknown()).optional(),
+  dailyLimit: z.number().int().min(0).nullable().optional(),
+  monthlyLimit: z.number().int().min(0).nullable().optional(),
+  isDefault: z.boolean().optional(),
+  priority: z.number().int().min(0).max(1000).optional(),
 });

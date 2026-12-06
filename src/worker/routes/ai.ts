@@ -5,16 +5,13 @@ import type { AppBindings } from '../types';
 import { body, intParam } from '../lib/validate';
 import { aiChatSchema, aiDraftSchema } from '../../shared/schemas';
 import { currentUser } from '../auth/middleware';
-import { chatWithAssistant, draftThreadReply, resolveAiModel, summarizeThread } from '../services/ai';
+import { activeAiStatus, chatWithAssistant, draftThreadReply, summarizeThread } from '../services/ai';
 
 export const ai = new Hono<AppBindings>();
 
-ai.get('/ai/status', (c) => {
+ai.get('/ai/status', async (c) => {
   currentUser(c);
-  return c.json({
-    available: Boolean(c.env.AI),
-    model: resolveAiModel(c.env, c.get('settings')),
-  });
+  return c.json(await activeAiStatus(c.env, c.get('settings')));
 });
 
 ai.post('/ai/chat', async (c) => {

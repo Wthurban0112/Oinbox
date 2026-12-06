@@ -97,6 +97,74 @@ export const PROVIDER_INFO: Record<ProviderType, {
   },
 };
 
+export const AI_PROVIDER_TYPES = ['cloudflare', 'openai', 'anthropic', 'gemini', 'openrouter', 'custom'] as const;
+export type AiProviderType = (typeof AI_PROVIDER_TYPES)[number];
+
+export const AI_PROVIDER_INFO: Record<AiProviderType, {
+  label: string;
+  website: string;
+  defaultModel: string;
+  defaultBaseUrl: string;
+  freeTier: string;
+  needsKey: boolean;
+  needsBaseUrl: boolean;
+}> = {
+  cloudflare: {
+    label: 'Workers AI',
+    website: 'https://developers.cloudflare.com/workers-ai/',
+    defaultModel: '@cf/moonshotai/kimi-k2.5',
+    defaultBaseUrl: '',
+    freeTier: '10,000 Neurons/day free',
+    needsKey: false,
+    needsBaseUrl: false,
+  },
+  openai: {
+    label: 'OpenAI',
+    website: 'https://platform.openai.com/api-keys',
+    defaultModel: 'gpt-4o-mini',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    freeTier: 'Pay as you go',
+    needsKey: true,
+    needsBaseUrl: false,
+  },
+  anthropic: {
+    label: 'Anthropic',
+    website: 'https://console.anthropic.com/settings/keys',
+    defaultModel: 'claude-3-5-haiku-latest',
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    freeTier: 'Pay as you go',
+    needsKey: true,
+    needsBaseUrl: false,
+  },
+  gemini: {
+    label: 'Google Gemini',
+    website: 'https://aistudio.google.com/apikey',
+    defaultModel: 'gemini-2.5-flash',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    freeTier: 'Free tier + pay as you go',
+    needsKey: true,
+    needsBaseUrl: false,
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    website: 'https://openrouter.ai/keys',
+    defaultModel: 'moonshotai/kimi-k2.5',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    freeTier: 'Free & paid models',
+    needsKey: true,
+    needsBaseUrl: false,
+  },
+  custom: {
+    label: 'Custom API',
+    website: '',
+    defaultModel: 'gpt-4o-mini',
+    defaultBaseUrl: '',
+    freeTier: 'Any OpenAI-compatible API',
+    needsKey: false,
+    needsBaseUrl: true,
+  },
+};
+
 export const FOLDERS = ['inbox', 'sent', 'drafts', 'starred', 'snoozed', 'archive', 'allmail', 'spam', 'trash'] as const;
 export type Folder = (typeof FOLDERS)[number];
 // Folders a thread can physically be in. The others are views.

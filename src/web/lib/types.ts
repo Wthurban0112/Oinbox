@@ -1,5 +1,5 @@
 // Shapes of API responses, as the web app uses them.
-import type { ProviderType, Role } from '../../shared/constants';
+import type { AiProviderType, ProviderType, Role } from '../../shared/constants';
 
 export interface Address {
   name: string;
@@ -48,6 +48,39 @@ export interface Mailbox {
 export interface AiStatus {
   available: boolean;
   model: string;
+  provider?: string;
+}
+
+export interface AiProviderInfo {
+  id: number;
+  type: AiProviderType;
+  name: string;
+  model: string;
+  status: 'unknown' | 'connected' | 'error';
+  lastError: string | null;
+  checkedAt: number | null;
+  priority: number;
+  isDefault: boolean;
+  dailyLimit: number | null;
+  monthlyLimit: number | null;
+  usedToday: number;
+  usedMonth: number;
+  tokensToday: number;
+  tokensMonth: number;
+  config: Record<string, string>;
+}
+
+export interface AiProvidersOverview {
+  providers: AiProviderInfo[];
+  builtIn: {
+    available: boolean;
+    model: string;
+    isDefault: boolean;
+    usedToday: number;
+    usedMonth: number;
+    tokensToday: number;
+    tokensMonth: number;
+  };
 }
 
 export interface AiSavedDraft {

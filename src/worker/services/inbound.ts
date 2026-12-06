@@ -471,7 +471,7 @@ async function sideEffects(
       ),
     );
   }
-  if (mailbox.ai_auto_draft_enabled && env.AI && o.ctx) {
+  if (mailbox.ai_auto_draft_enabled && o.ctx) {
     o.ctx.waitUntil(
       maybeAutoDraft(
         env,

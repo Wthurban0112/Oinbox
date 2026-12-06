@@ -12,6 +12,7 @@ import { Field, Input, PasswordInput, SegmentedControl, Select } from '../../com
 import { Alert, Badge, Card, CardHeader, Meter, PageHeader, PageSpinner, StatusDot, StatusPill } from '../../components/ui/misc';
 import { ConfirmDialog, Dialog, Menu, MenuItem, MenuSeparator } from '../../components/ui/overlay';
 import { PermissionList } from '../setup/SetupPage';
+import { AiProvidersSection } from './AiProvidersSection';
 
 export function IntegrationsPage() {
   useEffect(() => {
@@ -19,8 +20,9 @@ export function IntegrationsPage() {
   }, []);
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader title="Integrations" description="Sending providers, your Cloudflare connection and optional attachment storage." />
+      <PageHeader title="Integrations" description="Sending providers, AI providers with usage tracking, your Cloudflare connection and optional attachment storage." />
       <ProvidersSection />
+      <AiProvidersSection />
       <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
         <CloudflareSection />
         <StorageSection />

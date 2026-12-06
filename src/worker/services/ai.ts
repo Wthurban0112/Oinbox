@@ -8,7 +8,7 @@
 import type { Env } from '../env';
 import type { SessionUser } from '../types';
 import { all, first } from '../db/db';
-import { loadSettings, type AppSettings } from '../db/settings';
+import type { AppSettings } from '../db/settings';
 import { accessibleMailboxes, assertMailbox, assertMessage, assertThread } from '../auth/access';
 import { HttpError, badRequest, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
@@ -22,134 +22,33 @@ import { bumpState, getMailbox } from './mailboxes';
 import type { ParsedMessage } from './inbound';
 import { saveDraft } from './send';
 import { getThread, listThreads, searchThreads, type ThreadSummary } from './threads';
+import {
+  activeAiStatus,
+  DEFAULT_AI_MODEL,
+  extractOpenAiOrWorkersOutput,
+  resolveBuiltInModel,
+  runAiCompletion,
+  type AiChatMessage,
+  type AiToolDef,
+  type NormalizedToolCall,
+} from './ai-providers';
 
-export const DEFAULT_AI_MODEL = '@cf/moonshotai/kimi-k2.5';
+export { DEFAULT_AI_MODEL, activeAiStatus };
 export const INJECTION_SCANNER_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 
 const NO_REPLY = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|bounces|notifications?)([+.-]|@)/i;
 
 export function resolveAiModel(env: Env, settings?: Pick<AppSettings, 'aiModel'> | null): string {
-  return settings?.aiModel?.trim() || env.AI_MODEL?.trim() || DEFAULT_AI_MODEL;
+  return resolveBuiltInModel(env, settings);
 }
 
-async function activeAiModel(env: Env): Promise<string> {
-  return resolveAiModel(env, await loadSettings(env.DB));
+export function extractAiOutput(raw: unknown): { text: string; toolCalls: NormalizedToolCall[] } {
+  const out = extractOpenAiOrWorkersOutput(raw, []);
+  return { text: out.text, toolCalls: out.toolCalls };
 }
 
-export function requireAi(env: Env): Ai {
-  if (!env.AI) {
-    throw new HttpError(503, 'ai_unavailable', 'Workers AI is not enabled on this deployment. Add the AI binding in wrangler.jsonc to use the assistant.');
-  }
-  return env.AI;
-}
-
-// ── Workers AI invocation & response normalization ─────────────────────────────────────────────
-
-interface ChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string;
-  tool_call_id?: string;
-  name?: string;
-  tool_calls?: Array<{
-    id: string;
-    type: 'function';
-    function: { name: string; arguments: string };
-  }>;
-}
-
-interface ToolDef {
-  type: 'function';
-  function: {
-    name: string;
-    description: string;
-    parameters: Record<string, unknown>;
-  };
-}
-
-interface NormalizedToolCall {
-  id: string;
-  name: string;
-  args: Record<string, unknown>;
-}
-
-interface NormalizedAiOutput {
-  text: string;
-  toolCalls: NormalizedToolCall[];
-}
-
-function parseToolArgs(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-    } catch {
-      // Ignore malformed JSON tool arguments
-    }
-  }
-  return {};
-}
-
-export function extractAiOutput(raw: unknown): NormalizedAiOutput {
-  if (!raw || typeof raw !== 'object') return { text: '', toolCalls: [] };
-  const r = raw as Record<string, unknown>;
-  const toolCalls: NormalizedToolCall[] = [];
-  let text = '';
-
-  // OpenAI-compatible format (used by @cf/moonshotai/kimi-k2.5 and newer Workers AI models)
-  if (Array.isArray(r.choices) && r.choices.length > 0) {
-    const firstChoice = r.choices[0] as Record<string, unknown>;
-    const msg = (firstChoice?.message ?? {}) as Record<string, unknown>;
-    if (typeof msg.content === 'string') text = msg.content;
-    if (Array.isArray(msg.tool_calls)) {
-      msg.tool_calls.forEach((tc: unknown, idx: number) => {
-        if (!tc || typeof tc !== 'object') return;
-        const t = tc as Record<string, unknown>;
-        const fn = (t.function ?? {}) as Record<string, unknown>;
-        const name = typeof fn.name === 'string' ? fn.name : typeof t.name === 'string' ? t.name : '';
-        if (!name) return;
-        toolCalls.push({
-          id: typeof t.id === 'string' && t.id ? t.id : `call_${idx + 1}`,
-          name,
-          args: parseToolArgs(fn.arguments ?? t.arguments),
-        });
-      });
-    }
-    return { text: text.trim(), toolCalls };
-  }
-
-  // Legacy Workers AI format: { response: string, tool_calls?: [{ name, arguments }] }
-  if (typeof r.response === 'string') text = r.response;
-  if (Array.isArray(r.tool_calls)) {
-    r.tool_calls.forEach((tc: unknown, idx: number) => {
-      if (!tc || typeof tc !== 'object') return;
-      const t = tc as Record<string, unknown>;
-      const name = typeof t.name === 'string' ? t.name : '';
-      if (!name) return;
-      toolCalls.push({
-        id: typeof t.id === 'string' && t.id ? t.id : `call_${idx + 1}`,
-        name,
-        args: parseToolArgs(t.arguments),
-      });
-    });
-  }
-  return { text: text.trim(), toolCalls };
-}
-
-async function runModel(
-  ai: Ai,
-  model: string,
-  opts: { messages: ChatMessage[]; tools?: ToolDef[]; max_tokens?: number; temperature?: number },
-): Promise<NormalizedAiOutput> {
-  const payload: Record<string, unknown> = {
-    messages: opts.messages,
-    max_tokens: opts.max_tokens ?? 1024,
-    temperature: opts.temperature ?? 0.3,
-  };
-  if (opts.tools?.length) payload.tools = opts.tools;
-  const raw = await (ai as { run: (m: string, p: Record<string, unknown>) => Promise<unknown> }).run(model, payload);
-  return extractAiOutput(raw);
-}
+type ChatMessage = AiChatMessage;
+type ToolDef = AiToolDef;
 
 // ── Prompt injection scanner & draft artifact sanitizer (from agentic-inbox) ─────────────────
 
@@ -161,13 +60,14 @@ Return ONLY "NO" if it is a normal email (even if urgent, angry, or containing b
 
 Respond with exactly one word: YES or NO.`;
 
-export async function isPromptInjection(ai: Ai, content: string | null | undefined): Promise<boolean> {
+export async function isPromptInjection(env: Env, content: string | null | undefined): Promise<boolean> {
   if (!content) return false;
   const plainText = /<[a-z][\s\S]*>/i.test(content) ? htmlToText(content) : content.trim();
   if (plainText.length < 10) return false;
 
   try {
-    const out = await runModel(ai, INJECTION_SCANNER_MODEL, {
+    const out = await runAiCompletion(env, {
+      modelOverride: INJECTION_SCANNER_MODEL,
       messages: [
         { role: 'system', content: INJECTION_PROMPT },
         { role: 'user', content: plainText.slice(0, 6000) },
@@ -318,7 +218,8 @@ export async function maybeAutoDraft(
   mailbox: AutoDraftMailbox,
   inbound: { messageId: number; threadId: number; parsed: ParsedMessage; deliveredTo: string },
 ): Promise<{ created: boolean; draftId?: number; reason?: string }> {
-  if (!env.AI || !mailbox.aiAutoDraftEnabled) return { created: false, reason: 'disabled' };
+  if (!mailbox.aiAutoDraftEnabled) return { created: false, reason: 'disabled' };
+  if (!(await activeAiStatus(env)).available) return { created: false, reason: 'unavailable' };
 
   const db = env.DB;
   const addrRows = await all<{ address: string }>(db, 'SELECT address FROM addresses WHERE mailbox_id = ?', mailbox.id);
@@ -351,7 +252,7 @@ export async function maybeAutoDraft(
   );
 
   const incomingText = inbound.parsed.text || (inbound.parsed.html ? htmlToText(inbound.parsed.html) : '');
-  if (await isPromptInjection(env.AI, incomingText)) {
+  if (await isPromptInjection(env, incomingText)) {
     return { created: false, reason: 'prompt_injection' };
   }
 
@@ -366,7 +267,7 @@ export async function maybeAutoDraft(
   }));
 
   const threadContext = formatThreadForPrompt(inbound.parsed.subject, threadMessages, 2000);
-  if (threadMessages.length > 1 && (await isPromptInjection(env.AI, threadContext))) {
+  if (threadMessages.length > 1 && (await isPromptInjection(env, threadContext))) {
     return { created: false, reason: 'thread_prompt_injection' };
   }
 
@@ -384,7 +285,7 @@ export async function maybeAutoDraft(
     'Write a helpful, natural plain-text reply to the latest received message.',
   ].join('\n');
 
-  const out = await runModel(env.AI, await activeAiModel(env), {
+  const out = await runAiCompletion(env, {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -464,7 +365,6 @@ export interface SavedDraftSummary {
 }
 
 export async function summarizeThread(env: Env, user: SessionUser, threadId: number): Promise<{ summary: string }> {
-  const ai = requireAi(env);
   const access = await assertThread(env.DB, user, threadId);
   const [detail, mailbox] = await Promise.all([getThread(env.DB, access.threadId), getMailbox(env.DB, access.mailboxId)]);
   const transcript = formatThreadForPrompt(detail.thread.subject, detail.messages, 2500);
@@ -479,7 +379,7 @@ Be brief and factual. Do not invent details not present in the emails.`,
     mailbox.custom_ai_prompt,
   );
 
-  const out = await runModel(ai, await activeAiModel(env), {
+  const out = await runAiCompletion(env, {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: `Summarize this email thread:\n\n${transcript}` },
@@ -562,7 +462,6 @@ export async function draftThreadReply(
   threadId: number,
   opts: { instructions?: string; draftId?: number | null } = {},
 ): Promise<{ draft: SavedDraftSummary }> {
-  const ai = requireAi(env);
   const access = await assertThread(env.DB, user, threadId, true);
   const [detail, mailbox] = await Promise.all([getThread(env.DB, access.threadId), getMailbox(env.DB, access.mailboxId)]);
   const transcript = formatThreadForPrompt(detail.thread.subject, detail.messages, 2500);
@@ -590,7 +489,7 @@ export async function draftThreadReply(
     lines.push('', 'Draft a helpful, natural plain-text reply to the latest message.');
   }
 
-  const out = await runModel(ai, await activeAiModel(env), {
+  const out = await runAiCompletion(env, {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: lines.join('\n') },
@@ -718,7 +617,6 @@ function compactThreads(list: ThreadSummary[]) {
 }
 
 export async function chatWithAssistant(env: Env, user: SessionUser, input: AiChatInput): Promise<AiChatResult> {
-  const ai = requireAi(env);
   const access = await accessibleMailboxes(env.DB, user);
 
   let allowedMailboxIds: number[];
@@ -757,11 +655,10 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
   const toolCallsLog: AiChatResult['toolCalls'] = [];
   let latestDraft: SavedDraftSummary | null = null;
   const foundThreads = new Map<number, AiChatResult['threads'][number]>();
-  const model = await activeAiModel(env);
   const MAX_STEPS = 5;
 
   for (let step = 0; step < MAX_STEPS; step++) {
-    const out = await runModel(ai, model, {
+    const out = await runAiCompletion(env, {
       messages: conversation,
       tools: CHAT_TOOLS,
       max_tokens: 1024,
