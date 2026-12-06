@@ -8,6 +8,7 @@
 import type { Env } from '../env';
 import type { SessionUser } from '../types';
 import { all, first } from '../db/db';
+import { loadSettings, type AppSettings } from '../db/settings';
 import { accessibleMailboxes, assertMailbox, assertMessage, assertThread } from '../auth/access';
 import { HttpError, badRequest, notFound } from '../lib/errors';
 import { newId } from '../lib/ids';
@@ -27,8 +28,12 @@ export const INJECTION_SCANNER_MODEL = '@cf/meta/llama-3.1-8b-instruct-fast';
 
 const NO_REPLY = /^(no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounce|bounces|notifications?)([+.-]|@)/i;
 
-export function resolveAiModel(env: Env): string {
-  return env.AI_MODEL?.trim() || DEFAULT_AI_MODEL;
+export function resolveAiModel(env: Env, settings?: Pick<AppSettings, 'aiModel'> | null): string {
+  return settings?.aiModel?.trim() || env.AI_MODEL?.trim() || DEFAULT_AI_MODEL;
+}
+
+async function activeAiModel(env: Env): Promise<string> {
+  return resolveAiModel(env, await loadSettings(env.DB));
 }
 
 export function requireAi(env: Env): Ai {
@@ -379,7 +384,7 @@ export async function maybeAutoDraft(
     'Write a helpful, natural plain-text reply to the latest received message.',
   ].join('\n');
 
-  const out = await runModel(env.AI, resolveAiModel(env), {
+  const out = await runModel(env.AI, await activeAiModel(env), {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -474,7 +479,7 @@ Be brief and factual. Do not invent details not present in the emails.`,
     mailbox.custom_ai_prompt,
   );
 
-  const out = await runModel(ai, resolveAiModel(env), {
+  const out = await runModel(ai, await activeAiModel(env), {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: `Summarize this email thread:\n\n${transcript}` },
@@ -585,7 +590,7 @@ export async function draftThreadReply(
     lines.push('', 'Draft a helpful, natural plain-text reply to the latest message.');
   }
 
-  const out = await runModel(ai, resolveAiModel(env), {
+  const out = await runModel(ai, await activeAiModel(env), {
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: lines.join('\n') },
@@ -752,7 +757,7 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
   const toolCallsLog: AiChatResult['toolCalls'] = [];
   let latestDraft: SavedDraftSummary | null = null;
   const foundThreads = new Map<number, AiChatResult['threads'][number]>();
-  const model = resolveAiModel(env);
+  const model = await activeAiModel(env);
   const MAX_STEPS = 5;
 
   for (let step = 0; step < MAX_STEPS; step++) {

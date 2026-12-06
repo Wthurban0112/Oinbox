@@ -93,6 +93,8 @@ export interface MailboxSummary {
   threads: number;
   unread: number;
   isCatchAll: boolean;
+  aiAutoDraftEnabled: boolean;
+  customAiPrompt: string;
   createdAt: number;
 }
 
@@ -125,6 +127,8 @@ export async function listMailboxesAdmin(db: D1Database): Promise<MailboxSummary
       threads: c?.threads ?? 0,
       unread: c?.unread ?? 0,
       isCatchAll: catchAllIds.has(b.id),
+      aiAutoDraftEnabled: !!b.ai_auto_draft_enabled,
+      customAiPrompt: b.custom_ai_prompt ?? '',
       createdAt: b.created_at,
     };
   });

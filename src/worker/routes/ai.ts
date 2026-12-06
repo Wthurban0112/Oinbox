@@ -13,7 +13,7 @@ ai.get('/ai/status', (c) => {
   currentUser(c);
   return c.json({
     available: Boolean(c.env.AI),
-    model: resolveAiModel(c.env),
+    model: resolveAiModel(c.env, c.get('settings')),
   });
 });
 

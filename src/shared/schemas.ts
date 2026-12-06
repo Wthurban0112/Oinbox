@@ -130,6 +130,7 @@ export const settingsSchema = z.object({
   remoteImages: z.enum(['block', 'allow']).optional(),
   senderLogos: z.enum(['off', 'on']).optional(),
   appUrl: z.string().trim().url().max(200).optional(),
+  aiModel: z.string().trim().max(160).nullable().optional(),
 });
 
 export const composeSchema = z.object({

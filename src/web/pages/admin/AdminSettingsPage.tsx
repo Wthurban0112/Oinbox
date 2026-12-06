@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { Ban, Key, Plus, Settings, X } from 'lucide-react';
+import { ArrowRight, Ban, Key, Plus, Settings, Sparkles, X } from 'lucide-react';
 import { del, get, patch, post } from '../../lib/api';
 import { timeAgo } from '../../lib/format';
 import { useAction, useInvalidate } from '../../lib/hooks';
@@ -18,15 +19,28 @@ interface InstanceSettings {
   remoteImages: 'block' | 'allow';
   senderLogos: 'off' | 'on';
   appUrl: string | null;
+  aiModel: string | null;
+  aiAvailable: boolean;
+  aiEffectiveModel: string;
+  aiDefaultModel: string;
   version: string;
   keyRotation: boolean;
 }
 
+const AI_MODEL_PRESETS = [
+  { value: '', label: 'Default (@cf/moonshotai/kimi-k2.5)' },
+  { value: '@cf/moonshotai/kimi-k2.5', label: 'Kimi K2.5 (@cf/moonshotai/kimi-k2.5)' },
+  { value: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast (@cf/meta/llama-3.3-70b-instruct-fp8-fast)' },
+  { value: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B (@cf/meta/llama-4-scout-17b-16e-instruct)' },
+  { value: '@cf/meta/llama-3.1-8b-instruct-fast', label: 'Llama 3.1 8B Fast (@cf/meta/llama-3.1-8b-instruct-fast)' },
+];
+
 export function AdminSettingsPage() {
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader title="Settings" description="Instance-wide behavior, forwarding, blocked senders and maintenance." />
+      <PageHeader title="Settings" description="Instance-wide behavior, AI assistant defaults, forwarding, blocked senders and maintenance." />
       <GeneralSettings />
+      <AiAssistantSettings />
       <div className="grid items-start gap-3 lg:grid-cols-2">
         <ForwardingSettings />
         <BlockedSenders />
@@ -118,7 +132,7 @@ function GeneralSettings() {
             run(
               'save',
               async () => {
-                const { version: _v, keyRotation: _k, appUrl, ...rest } = s;
+                const { version: _v, keyRotation: _k, aiAvailable: _aa, aiEffectiveModel: _ae, aiDefaultModel: _ad, aiModel: _am, appUrl, ...rest } = s;
                 await patch('/admin/settings', { ...rest, ...(appUrl ? { appUrl } : {}) });
                 await invalidate(['admin', 'settings'], ['session']);
               },
@@ -127,6 +141,95 @@ function GeneralSettings() {
           }
         >
           Save changes
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function AiAssistantSettings() {
+  const q = useQuery({ queryKey: ['admin', 'settings'], queryFn: () => get<InstanceSettings>('/admin/settings') });
+  const [model, setModel] = useState('');
+  const [customMode, setCustomMode] = useState(false);
+  const { run, busy } = useAction();
+  const invalidate = useInvalidate();
+
+  useEffect(() => {
+    if (!q.data) return;
+    const saved = q.data.aiModel ?? '';
+    setModel(saved);
+    setCustomMode(Boolean(saved) && !AI_MODEL_PRESETS.some((p) => p.value === saved));
+  }, [q.data]);
+
+  if (!q.data) return null;
+  const s = q.data;
+  const selectValue = customMode ? '__custom__' : AI_MODEL_PRESETS.some((p) => p.value === model) ? model : '__custom__';
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<Sparkles />}
+        title="AI Assistant"
+        description="Workers AI model used for the AI side panel and per-inbox inbound auto-drafting."
+        action={<StatusPill tone={s.aiAvailable ? 'success' : 'warning'}>{s.aiAvailable ? 'Workers AI connected' : 'AI binding not connected'}</StatusPill>}
+      />
+      <div className="grid gap-x-6 gap-y-4 px-5 pt-[18px] pb-5 md:grid-cols-2">
+        <Field label="Workers AI model" hint={`Active model: ${s.aiEffectiveModel}. Override here or via the optional AI_MODEL Worker variable.`}>
+          <Select
+            value={selectValue}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === '__custom__') {
+                setCustomMode(true);
+                if (!model) setModel(s.aiDefaultModel);
+              } else {
+                setCustomMode(false);
+                setModel(v);
+              }
+            }}
+          >
+            {AI_MODEL_PRESETS.map((p) => (
+              <option key={p.value || 'default'} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+            <option value="__custom__">Custom Workers AI model ID…</option>
+          </Select>
+        </Field>
+        {customMode ? (
+          <Field label="Custom model ID" hint="Any Cloudflare Workers AI chat model ID (e.g. @cf/moonshotai/kimi-k2.5).">
+            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="@cf/moonshotai/kimi-k2.5" className="font-mono text-[13px]" />
+          </Field>
+        ) : (
+          <div className="flex flex-col justify-center gap-1.5 rounded-lg border border-border bg-surface-2/60 px-3.5 py-2.5 text-xs text-muted">
+            <span className="font-medium text-fg">Per-inbox auto-drafting &amp; custom prompts</span>
+            <span>Auto-drafting is opt-in per address so you control Workers AI neuron usage.</span>
+            <Link to="/admin/inboxes" className="mt-0.5 inline-flex items-center gap-1 font-medium text-primary-text hover:underline">
+              Configure inboxes <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3">
+        <Link to="/settings/ai-assistant" className="text-xs font-medium text-muted hover:text-fg hover:underline">
+          Open personal Mail settings → AI Assistant
+        </Link>
+        <Button
+          variant="primary"
+          size="sm"
+          loading={busy === 'ai-model'}
+          onClick={() =>
+            run(
+              'ai-model',
+              async () => {
+                await patch('/admin/settings', { aiModel: model.trim() || null });
+                await invalidate(['admin', 'settings'], ['ai-status']);
+              },
+              'AI model saved',
+            )
+          }
+        >
+          Save AI settings
         </Button>
       </div>
     </Card>

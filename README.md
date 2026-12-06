@@ -152,14 +152,14 @@ This fork infuses AI email assistant capabilities inspired by [cloudflare/agenti
   - Summarize the active conversation and extract action items.
   - Search across your own accessible mailboxes with clickable thread results.
   - Generate or refine reply drafts and open them straight into the composer.
-- **Opt-In Inbound Auto-Drafting:** Configure per mailbox in **Account menu → Mail settings → AI Assistant** (`/settings/ai-assistant`):
+- **Opt-In Inbound Auto-Drafting:** Configure per mailbox in **Account menu → Mail settings → AI Assistant** (`/settings/ai-assistant`) or from the **Admin Dashboard** (**Admin → Inboxes → `<inbox>`**):
   - **Auto-draft incoming replies** (`ai_auto_draft_enabled`, default `false`) so Workers AI neurons are only spent on mailboxes you choose.
   - **Custom AI instructions** (`custom_ai_prompt`) for per-mailbox tone, business hours, FAQs, and sign-off rules.
 - **Safety & Multi-Tenant Isolation:**
   - **Draft-only:** Auto-drafts and assistant drafts are saved to OpenInbox's `Drafts` for human review and are never sent automatically.
   - **Prompt-injection protection:** Inbound mail is scanned fail-closed before auto-drafting; bulk mail, mailing lists, and `no-reply` addresses are skipped automatically.
   - **Strict access control:** Every AI route and tool call verifies the signed-in user's session and filters strictly by `mailbox_members`.
-- **Model Configuration:** Uses `@cf/moonshotai/kimi-k2.5` by default via Cloudflare's native `AI` binding. To use a different Workers AI model, set an optional `AI_MODEL` environment variable on your Worker (no code changes needed).
+- **Model Configuration:** Uses `@cf/moonshotai/kimi-k2.5` by default via Cloudflare's native `AI` binding. Change the model anytime from **Admin → Settings → AI Assistant** (or via the optional `AI_MODEL` Worker environment variable).
 
 ## Deploy
 

@@ -1,14 +1,14 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, AtSign, ChevronRight, Inbox, Plus, Search, Trash2, UsersRound, X } from 'lucide-react';
+import { ArrowLeft, AtSign, ChevronRight, Inbox, Plus, Search, Sparkles, Trash2, UsersRound, X } from 'lucide-react';
 import { del, get, patch, post, put, errorText } from '../../lib/api';
 import { num } from '../../lib/format';
 import { useAction, useInvalidate } from '../../lib/hooks';
 import { cn } from '../../lib/utils';
 import type { DomainInfo, MailboxAdmin, UserSummary } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
-import { AddressInput, ChoiceCards, Field, Input, SegmentedControl, Switch, Tick } from '../../components/ui/form';
+import { AddressInput, ChoiceCards, Field, Input, SegmentedControl, Switch, Textarea, Tick } from '../../components/ui/form';
 import { Alert, Avatar, Card, CardHeader, EmptyState, PageHeader, PageSpinner } from '../../components/ui/misc';
 import { Dialog } from '../../components/ui/overlay';
 
@@ -115,6 +115,12 @@ export function InboxesPage() {
                     <div className="flex items-center gap-1.5 truncate font-semibold">
                       {m.address}
                       {m.isCatchAll && <span className="rounded-[5px] bg-surface-3 px-1.5 py-px text-[11px] font-medium text-muted">Catch-all</span>}
+                      {m.aiAutoDraftEnabled && (
+                        <span className="inline-flex items-center gap-1 rounded-[5px] bg-primary-soft px-1.5 py-px text-[11px] font-medium text-primary-text">
+                          <Sparkles className="h-2.5 w-2.5" />
+                          AI
+                        </span>
+                      )}
                     </div>
                     <div className="truncate text-[12.5px] text-muted">{m.displayName || 'No display name'}</div>
                   </div>
@@ -259,6 +265,8 @@ function InboxDetail({ mailbox, domains }: { mailbox: MailboxAdmin; domains: Dom
   const refresh = useRefresh();
   const [displayName, setDisplayName] = useState(mailbox.displayName);
   const [kind, setKind] = useState(mailbox.kind);
+  const [aiAutoDraftEnabled, setAiAutoDraftEnabled] = useState(!!mailbox.aiAutoDraftEnabled);
+  const [customAiPrompt, setCustomAiPrompt] = useState(mailbox.customAiPrompt ?? '');
   const [alias, setAlias] = useState('');
   const [aliasDomain, setAliasDomain] = useState(mailbox.domainId);
   const [editMembers, setEditMembers] = useState(false);
@@ -295,6 +303,44 @@ function InboxDetail({ mailbox, domains }: { mailbox: MailboxAdmin; domains: Dom
             </div>
             <div className="flex justify-end border-t border-border px-5 py-3">
               <Button variant="primary" size="sm" loading={busy === 'general'} onClick={() => run('general', () => patch(`/admin/mailboxes/${mailbox.id}`, { displayName, kind }).then(refresh), 'Saved')}>
+                Save
+              </Button>
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader
+              icon={<Sparkles className="h-4 w-4" />}
+              title="AI Assistant"
+              description={aiAutoDraftEnabled ? 'Auto-drafting incoming replies to Drafts (never sent automatically).' : 'Auto-drafting is off for this inbox.'}
+              action={<Switch checked={aiAutoDraftEnabled} onChange={setAiAutoDraftEnabled} label="AI auto-draft" />}
+            />
+            <div className="space-y-4 px-5 py-[18px]">
+              <Field
+                label="Custom AI instructions"
+                hint="Optional tone, business context, FAQs, or sign-off rules applied to both inbound auto-drafts and the AI side panel for this inbox."
+              >
+                <Textarea
+                  value={customAiPrompt}
+                  onChange={(e) => setCustomAiPrompt(e.target.value)}
+                  rows={4}
+                  placeholder="Example: Reply as Acme Support. Keep replies concise and sign off with 'Best, Acme Team'."
+                />
+              </Field>
+            </div>
+            <div className="flex justify-end border-t border-border px-5 py-3">
+              <Button
+                variant="primary"
+                size="sm"
+                loading={busy === 'ai'}
+                onClick={() =>
+                  run(
+                    'ai',
+                    () => patch(`/admin/mailboxes/${mailbox.id}`, { aiAutoDraftEnabled, customAiPrompt }).then(refresh),
+                    aiAutoDraftEnabled ? 'AI auto-drafting enabled' : 'AI settings saved',
+                  )
+                }
+              >
                 Save
               </Button>
             </div>

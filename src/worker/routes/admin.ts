@@ -82,6 +82,7 @@ import { checkPermissions, listZones, verifyToken, zoneAccess } from '../cloudfl
 import { createDestination, deleteDestination, disableRule, listDestinations, listRules } from '../cloudflare/email-routing';
 import { R2S3Store, type R2Config } from '../storage/r2';
 import { detectWorker } from '../cloudflare/workers';
+import { DEFAULT_AI_MODEL, resolveAiModel } from '../services/ai';
 
 export const admin = new Hono<AppBindings>();
 
@@ -151,6 +152,7 @@ admin.get('/mailboxes/:id', async (c) => {
 admin.patch('/mailboxes/:id', async (c) => {
   const id = intParam(c, 'id');
   await updateMailbox(c.env.DB, id, await body(c, updateMailboxSchema));
+  await run(c.env.DB, 'UPDATE mailboxes SET state = state + 1 WHERE id = ?', id);
   return c.json({ ok: true });
 });
 
@@ -545,6 +547,10 @@ admin.get('/settings', async (c) => {
     remoteImages: s.remoteImages,
     senderLogos: s.senderLogos,
     appUrl: s.appUrl,
+    aiModel: s.aiModel,
+    aiAvailable: Boolean(c.env.AI),
+    aiEffectiveModel: resolveAiModel(c.env, s),
+    aiDefaultModel: DEFAULT_AI_MODEL,
     version: __APP_VERSION__,
     keyRotation: !!c.env.ENCRYPTION_KEY_PREVIOUS,
   });
@@ -554,7 +560,11 @@ admin.patch('/settings', async (c) => {
   const input = await body(c, settingsSchema);
   const before = await settingsOf(c);
   // Only the fields sent: saving appUrl as undefined would delete it.
-  await saveSettings(c.env.DB, { ...input, ...(input.appUrl !== undefined ? { appUrl: input.appUrl.replace(/\/$/, '') } : {}) });
+  await saveSettings(c.env.DB, {
+    ...input,
+    ...(input.appUrl !== undefined ? { appUrl: input.appUrl.replace(/\/$/, '') } : {}),
+    ...(input.aiModel !== undefined ? { aiModel: input.aiModel?.trim() || null } : {}),
+  });
   if (input.senderLogos === 'on' && before.senderLogos !== 'on') await noteRecentSenders(c.env.DB);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'settings.updated', details: input, ip: clientIp(c) });
   return c.json({ ok: true });

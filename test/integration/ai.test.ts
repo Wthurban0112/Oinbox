@@ -297,4 +297,50 @@ describe('AI email assistant', () => {
     });
     await expect(ensureAiColumns(env.DB)).resolves.toBeUndefined();
   });
+
+  it('allows managing AI model and per-inbox AI settings from the Admin Dashboard', async () => {
+    const { ai, calls } = makeMockAi((model) => {
+      if (model === INJECTION_SCANNER_MODEL) return { response: 'NO' };
+      return { response: 'Dashboard configured reply.' };
+    });
+    const admin = new Client({ AI: ai });
+    await setupInstance(admin);
+
+    // 1. Admin Settings exposes AI status & allows updating aiModel
+    const before = await admin.get('/api/admin/settings');
+    expect(before.aiAvailable).toBe(true);
+    expect(before.aiEffectiveModel).toBe(DEFAULT_AI_MODEL);
+
+    const chosenModel = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+    await admin.patch('/api/admin/settings', { aiModel: chosenModel });
+    const after = await admin.get('/api/admin/settings');
+    expect(after.aiModel).toBe(chosenModel);
+    expect(after.aiEffectiveModel).toBe(chosenModel);
+
+    const status = await admin.get('/api/ai/status');
+    expect(status.model).toBe(chosenModel);
+
+    // 2. Admin Inboxes exposes and updates per-mailbox AI auto-draft and custom prompt
+    const [box] = await admin.get('/api/admin/mailboxes');
+    expect(box.aiAutoDraftEnabled).toBe(false);
+    expect(box.customAiPrompt).toBe('');
+
+    await admin.patch(`/api/admin/mailboxes/${box.id}`, {
+      aiAutoDraftEnabled: true,
+      customAiPrompt: 'Reply as Billing Team.',
+    });
+    const [updatedBox] = await admin.get('/api/admin/mailboxes');
+    expect(updatedBox.aiAutoDraftEnabled).toBe(true);
+    expect(updatedBox.customAiPrompt).toBe('Reply as Billing Team.');
+
+    // Inbound email picks up both the dashboard model and dashboard custom prompt
+    await deliver(
+      email({ from: 'Client <client@outside.test>', to: 'admin@example.com', subject: 'Billing', body: 'Need a receipt.' }),
+      { from: 'client@outside.test', to: 'admin@example.com' },
+      { AI: ai },
+    );
+    expect(calls.map((c) => c.model)).toEqual([INJECTION_SCANNER_MODEL, chosenModel]);
+    const draftMsgs = calls[1].input.messages as Array<{ role: string; content: string }>;
+    expect(draftMsgs[0].content).toContain('Reply as Billing Team.');
+  });
 });

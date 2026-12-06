@@ -247,6 +247,8 @@ export interface MailboxAdmin {
   threads: number;
   unread: number;
   isCatchAll: boolean;
+  aiAutoDraftEnabled?: boolean;
+  customAiPrompt?: string;
   createdAt: number;
 }
 

@@ -21,6 +21,7 @@ export interface AppSettings {
   spamPolicy: SpamPolicy;
   remoteImages: RemoteImagesPolicy;
   senderLogos: SenderLogosPolicy;
+  aiModel: string | null;
   keyCheck: string | null; // a known value encrypted at setup, to detect a changed ENCRYPTION_KEY
   keyGeneratedAt: number | null; // set when setup generated ENCRYPTION_KEY instead of the deployer
 }
@@ -43,6 +44,7 @@ const KEYS: Record<keyof AppSettings, string> = {
   spamPolicy: 'mail.spam_policy',
   remoteImages: 'mail.remote_images',
   senderLogos: 'mail.sender_logos',
+  aiModel: 'ai.model',
   keyCheck: 'crypto.key_check',
   keyGeneratedAt: 'crypto.key_generated_at',
 };
@@ -67,6 +69,7 @@ const DEFAULTS: AppSettings = {
   spamPolicy: DEFAULT_SETTINGS.spamPolicy,
   remoteImages: DEFAULT_SETTINGS.remoteImages,
   senderLogos: DEFAULT_SETTINGS.senderLogos,
+  aiModel: null,
   keyCheck: null,
   keyGeneratedAt: null,
 };
