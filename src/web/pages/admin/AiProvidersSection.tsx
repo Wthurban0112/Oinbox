@@ -7,7 +7,7 @@ import { useAction, useInvalidate } from '../../lib/hooks';
 import { AI_PROVIDER_INFO, AI_PROVIDER_TYPES, type AiProviderType } from '../../../shared/constants';
 import type { AiProviderInfo, AiProvidersOverview } from '../../lib/types';
 import { Button, IconButton } from '../../components/ui/button';
-import { Field, Input, PasswordInput } from '../../components/ui/form';
+import { Field, Input, PasswordInput, Select } from '../../components/ui/form';
 import { Alert, Badge, Card, Meter, PageSpinner, StatusPill } from '../../components/ui/misc';
 import { ConfirmDialog, Dialog, Menu, MenuItem, MenuSeparator } from '../../components/ui/overlay';
 
@@ -153,7 +153,7 @@ export function AiProvidersSection() {
                   <AiUsageMeter label="This month" used={builtIn.usedMonth} limit={null} tokens={builtIn.tokensMonth} />
                 </div>
                 <Button size="xs" icon={<Sparkles className="h-3.5 w-3.5" />} onClick={() => setConnect('cloudflare')}>
-                  Configure limits
+                  Model &amp; limits
                 </Button>
               </div>
             </Card>
@@ -313,6 +313,86 @@ function AiProviderCard({ provider: p, onChanged }: { provider: AiProviderInfo; 
   );
 }
 
+const PROVIDER_MODEL_PRESETS: Record<AiProviderType, { value: string; label: string }[]> = {
+  cloudflare: [
+    { value: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', label: 'Llama 3.3 70B Fast (Recommended · Free tier)' },
+    { value: '@cf/zai-org/glm-5.3-flash', label: 'GLM 5.3 Flash' },
+    { value: '@cf/meta/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout 17B' },
+    { value: '@cf/qwen/qwen3-30b-a3b-fp8', label: 'Qwen 3 30B' },
+    { value: '@cf/google/gemma-4-26b-a4b-it', label: 'Gemma 4 26B' },
+    { value: '@cf/meta/llama-3.1-8b-instruct-fp8', label: 'Llama 3.1 8B FP8 (Lowest neurons)' },
+  ],
+  openai: [
+    { value: 'gpt-4o-mini', label: 'GPT-4o mini' },
+    { value: 'gpt-4o', label: 'GPT-4o' },
+    { value: 'gpt-4.1-mini', label: 'GPT-4.1 mini' },
+    { value: 'gpt-4.1', label: 'GPT-4.1' },
+  ],
+  anthropic: [
+    { value: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku' },
+    { value: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4' },
+    { value: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
+  ],
+  gemini: [
+    { value: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+    { value: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+    { value: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
+  ],
+  openrouter: [
+    { value: 'openai/gpt-4o-mini', label: 'OpenAI GPT-4o mini' },
+    { value: 'anthropic/claude-sonnet-4', label: 'Anthropic Claude Sonnet 4' },
+    { value: 'google/gemini-2.5-flash', label: 'Google Gemini 2.5 Flash' },
+    { value: 'meta-llama/llama-3.3-70b-instruct', label: 'Meta Llama 3.3 70B' },
+  ],
+  custom: [],
+};
+
+function ModelPicker({ type, value, onChange }: { type: AiProviderType; value: string; onChange: (v: string) => void }) {
+  const presets = PROVIDER_MODEL_PRESETS[type];
+  const [customMode, setCustomMode] = useState(() => presets.length === 0 || !presets.some((p) => p.value === value));
+
+  if (!presets.length) {
+    return (
+      <Field label="Model ID" className="sm:col-span-2">
+        <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={AI_PROVIDER_INFO[type].defaultModel} className="font-mono text-[13px]" required />
+      </Field>
+    );
+  }
+
+  const selectValue = customMode ? '__custom__' : presets.some((p) => p.value === value) ? value : '__custom__';
+
+  return (
+    <>
+      <Field label="Model" className={customMode ? undefined : 'sm:col-span-2'}>
+        <Select
+          value={selectValue}
+          onChange={(e) => {
+            const v = e.target.value;
+            if (v === '__custom__') {
+              setCustomMode(true);
+            } else {
+              setCustomMode(false);
+              onChange(v);
+            }
+          }}
+        >
+          {presets.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+          <option value="__custom__">Custom model ID…</option>
+        </Select>
+      </Field>
+      {customMode && (
+        <Field label="Custom model ID">
+          <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={AI_PROVIDER_INFO[type].defaultModel} className="font-mono text-[13px]" required />
+        </Field>
+      )}
+    </>
+  );
+}
+
 function ConnectAiDialog({ type, onClose, onConnected }: { type: AiProviderType; onClose: () => void; onConnected: () => void }) {
   const info = AI_PROVIDER_INFO[type];
   const [name, setName] = useState(info.label);
@@ -376,12 +456,10 @@ function ConnectAiDialog({ type, onClose, onConnected }: { type: AiProviderType;
           )}
         </p>
         <div className="grid gap-3.5 sm:grid-cols-2">
-          <Field label="Display name">
+          <Field label="Display name" className="sm:col-span-2">
             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder={info.label} required />
           </Field>
-          <Field label="Model ID">
-            <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder={info.defaultModel} className="font-mono text-[13px]" required />
-          </Field>
+          <ModelPicker type={type} value={model} onChange={setModel} />
           {type === 'custom' && (
             <Field label="Base URL" className="sm:col-span-2" hint="OpenAI-compatible base URL (OpenInbox appends /chat/completions).">
               <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://api.groq.com/openai/v1" className="font-mono text-[13px]" required />
@@ -452,12 +530,10 @@ function EditAiDialog({ provider: p, onClose, onSaved }: { provider: AiProviderI
     >
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Name">
+          <Field label="Name" className="sm:col-span-2">
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
-          <Field label="Model ID">
-            <Input value={model} onChange={(e) => setModel(e.target.value)} className="font-mono text-[13px]" />
-          </Field>
+          <ModelPicker type={p.type} value={model} onChange={setModel} />
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
           <Field label="Daily limit">
