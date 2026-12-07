@@ -1,22 +1,31 @@
-# Updates a copy created by the Deploy to Cloudflare button to a newer version of the original
-# project. It only runs when you start it from the Actions tab: updates are never automatic, so a
-# bad upstream release can't reach your inbox without you choosing to install it. It copies the
-# upstream files into this repository, keeping your wrangler.jsonc names and database_id, and
-# pushes a commit; Cloudflare then redeploys and the Worker applies any new database migrations.
+# Safely syncs upstream sums001/OpenInbox updates via a real 3-way Git merge into a pull request.
+# Runs only when triggered manually from Actions → Sync upstream → Run workflow:
+#   - Never overwrites or deletes Oinbox AI features
+#   - Never pushes directly to main
+#   - Runs lint, typecheck, tests, and build on the merged branch before opening the PR
+#   - On merge conflicts, aborts cleanly and prints exact local resolution steps in the summary
 name: Sync upstream
 
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Upstream branch or tag to update to (default: latest release, else main)'
+        description: 'Upstream branch, tag, or commit SHA to sync (default: main)'
         required: false
+        default: 'main'
+        type: string
+      dry_run:
+        description: 'Preview incoming upstream commits without opening a PR'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+  pull-requests: write
 
 env:
-  # The original OpenInbox repository. Keep in sync with UPSTREAM_REPO in src/shared/constants.ts.
+  # Keep in sync with UPSTREAM_REPO in src/shared/constants.ts.
   UPSTREAM: sums001/OpenInbox
 
 jobs:
@@ -27,16 +36,93 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Copy upstream files
-        run: node scripts/sync-upstream.mjs "${{ inputs.ref }}"
-      - name: Commit and push
+          cache: npm
+
+      - name: Configure git identity
         run: |
-          if [ -z "$(git status --porcelain)" ]; then echo "Already up to date."; exit 0; fi
-          git config user.name "openinbox-sync[bot]"
-          git config user.email "openinbox-sync@users.noreply.github.com"
-          git add -A
-          git commit -m "Update OpenInbox to $(cat .upstream-version 2>/dev/null || echo latest)"
-          git push
+          git config user.name "oinbox-sync[bot]"
+          git config user.email "oinbox-sync[bot]@users.noreply.github.com"
+
+      - name: Merge upstream into sync branch
+        id: sync
+        env:
+          SYNC_REF: ${{ inputs.ref }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=("${SYNC_REF:-main}")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=("--check")
+          fi
+          node scripts/sync-upstream.mjs "${ARGS[@]}"
+
+      - name: Verify merged branch (lint, typecheck, test, build)
+        if: steps.sync.outputs.status == 'merged'
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Push sync branch and open pull request
+        if: steps.sync.outputs.status == 'merged'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYNC_REF: ${{ inputs.ref }}
+          BRANCH: ${{ steps.sync.outputs.branch }}
+          SHORT_SHA: ${{ steps.sync.outputs.short_sha }}
+          TARGET_SHA: ${{ steps.sync.outputs.target_sha }}
+          BASE_SHA: ${{ steps.sync.outputs.base_sha }}
+          COMMIT_COUNT: ${{ steps.sync.outputs.commit_count }}
+        run: |
+          git push -u origin "$BRANCH"
+
+          REF_LABEL="${SYNC_REF:-main}"
+          BASE_SHORT="${BASE_SHA:0:7}"
+          COMMITS="$(git log --oneline "${BASE_SHA}..${TARGET_SHA}")"
+
+          BODY="$(cat <<EOF
+          ## Upstream OpenInbox Sync
+
+          Syncs **${COMMIT_COUNT} commit(s)** from \`${UPSTREAM}@${REF_LABEL}\` ([\`${BASE_SHORT}...${SHORT_SHA}\`](https://github.com/${UPSTREAM}/compare/${BASE_SHA}...${TARGET_SHA})) via 3-way Git merge while preserving Oinbox AI customizations.
+
+          ### Included upstream commits
+          \`\`\`text
+          ${COMMITS}
+          \`\`\`
+
+          ### Verification
+          - [x] Clean 3-way Git merge (no conflicts)
+          - [x] \`npm run lint\`
+          - [x] \`npm run typecheck\`
+          - [x] \`npm test\`
+          - [x] \`npm run build\`
+
+          Merging this PR into \`main\` will trigger Cloudflare Workers to redeploy automatically.
+          EOF
+          )"
+
+          EXISTING="$(gh pr list --head "$BRANCH" --state open --json url -q '.[0].url')"
+          if [ -n "$EXISTING" ]; then
+            echo "Pull request already open: $EXISTING"
+            gh pr edit "$EXISTING" --body "$BODY"
+            PR_URL="$EXISTING"
+          else
+            PR_URL="$(gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "Sync upstream OpenInbox (${REF_LABEL} @ ${SHORT_SHA})" \
+              --body "$BODY")"
+          fi
+
+          {
+            echo "### Upstream sync PR ready"
+            echo ""
+            echo "- Upstream: \`${UPSTREAM}@${REF_LABEL}\` (\`${SHORT_SHA}\`)"
+            echo "- Branch: \`${BRANCH}\`"
+            echo "- Pull Request: ${PR_URL}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,444 @@
+import { env } from 'cloudflare:test';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
+import { Client, deliver, email, setupInstance } from '../helpers/client';
+import { useFakeApis } from '../helpers/fake';
+import { buildIcsInvite } from '../../src/booking/worker/ics';
+import { zonedMinutesToUtc } from '../../src/booking/worker/slots';
+import { ensureBookingTables } from '../../src/booking/worker/schema';
+import { ensureEsignTables } from '../../src/esign/worker/schema';
+import { sha256Hex } from '../../src/worker/lib/crypto';
+
+const fakes = useFakeApis();
+
+function makeMockAi(handler: (model: string, input: Record<string, unknown>, callIndex: number) => unknown) {
+  let idx = 0;
+  return {
+    run: async (model: string, input: Record<string, unknown>) => handler(model, input, idx++),
+  } as unknown as Ai;
+}
+
+async function connectResend(admin: Client, domainId: number) {
+  await admin.post('/api/admin/providers', { type: 'resend', name: 'Resend', config: { apiKey: 're_test_key' } });
+  for (let i = 0; i < 5; i++) {
+    const r = await admin.post(`/api/admin/domains/${domainId}/setup`);
+    if (r.done) break;
+  }
+}
+
+function nextWeekdayDate(daysAhead = 4): string {
+  const dt = new Date(Date.now() + daysAhead * 86_400_000);
+  while (dt.getUTCDay() === 0 || dt.getUTCDay() === 6) {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+  }
+  return dt.toISOString().slice(0, 10);
+}
+
+beforeEach(() => {
+  fakes.reset();
+});
+
+describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
+  it('supports weekly availability, /book/:username/:slug slots, .ics invites, cancellation, and multi-tenant isolation', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [box] = await admin.get('/api/mailboxes');
+
+    await ensureBookingTables(env.DB);
+
+    const avail = await admin.put('/api/booking/availability', {
+      timezone: 'UTC',
+      days: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
+        dayOfWeek: d,
+        startTime: '09:00',
+        endTime: '12:00',
+        isEnabled: d >= 1 && d <= 5,
+      })),
+    });
+    expect(avail.username).toBe('admin');
+
+    const et = await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      slug: '30-min-intro-call',
+      title: '30-Min Intro Call',
+      description: 'Quick intro conversation.',
+      durationMinutes: 30,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/intro',
+    });
+    expect(et.bookingPath).toBe('/book/admin/30-min-intro-call');
+
+    // Multi-tenant isolation: Bob cannot see or delete Admin's event types or bookings
+    await admin.post('/api/admin/users', {
+      email: 'bob@example.com',
+      name: 'Bob Member',
+      role: 'member',
+      password: 'bob temporary password',
+    });
+    const bob = new Client();
+    await bob.init();
+    await bob.post('/api/auth/login', { email: 'bob@example.com', password: 'bob temporary password' });
+    await bob.post('/api/account/password', { current: 'bob temporary password', next: 'bob permanent password 123' });
+
+    expect((await bob.get('/api/booking/event-types')).eventTypes).toHaveLength(0);
+    expect(await bob.status('DELETE', `/api/booking/event-types/${et.id}`)).toBe(404);
+
+    // Public booking flow
+    const guest = new Client();
+    const pubInfo = await guest.get('/api/public/book/admin/30-min-intro-call');
+    expect(pubInfo.title).toBe('30-Min Intro Call');
+
+    const targetDate = nextWeekdayDate(4);
+    const { slots } = await guest.get(`/api/public/book/admin/30-min-intro-call/slots?from=${targetDate}&to=${targetDate}`);
+    expect(slots).toHaveLength(6);
+
+    const chosen = slots[0];
+    const booking = await guest.post('/api/public/book/admin/30-min-intro-call', {
+      startIso: chosen.startIso,
+      guestName: 'Taylor Client',
+      guestEmail: 'taylor@client.test',
+      guestTimezone: 'America/New_York',
+      guestNotes: 'Looking forward to discussing our rollout.',
+    });
+    expect(booking.status).toBe('confirmed');
+    expect(booking.emailSent).toBe(true);
+    expect(booking.cancelUrl).toContain(`/book/cancel/${booking.cancelToken}`);
+    expect(fakes.state.resend.emails.length).toBeGreaterThanOrEqual(2);
+
+    const icsRes = await guest.request('GET', booking.icsDownloadUrl);
+    expect(icsRes.status).toBe(200);
+    expect(await icsRes.text()).toContain('METHOD:REQUEST');
+
+    // Double booking blocked
+    const dupRes = await guest.request('POST', '/api/public/book/admin/30-min-intro-call', {
+      startIso: chosen.startIso,
+      guestName: 'Second Guest',
+      guestEmail: 'second@client.test',
+    });
+    expect(dupRes.status).toBe(409);
+
+    // Bob cannot cancel Admin's booking
+    expect(await bob.status('POST', `/api/booking/bookings/${booking.id}/cancel`, {})).toBe(404);
+
+    // Guest cancels via /book/cancel/:cancel_token
+    expect((await guest.get(`/api/public/book/cancel/${booking.cancelToken}`)).status).toBe('confirmed');
+    await guest.post(`/api/public/book/cancel/${booking.cancelToken}`, { reason: 'Conflict came up' });
+    const { slots: reopened } = await guest.get(`/api/public/book/admin/30-min-intro-call/slots?from=${targetDate}&to=${targetDate}`);
+    expect(reopened).toHaveLength(6);
+  });
+
+  it('infuses get_booking_links and get_upcoming_bookings tools into the AI Assistant side panel', async () => {
+    const admin = new Client();
+    await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+
+    await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      slug: 'chat-sync',
+      title: 'Quick Sync',
+      durationMinutes: 30,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/sync',
+    });
+
+    await deliver(
+      email({
+        from: 'Jordan Lead <jordan@client.test>',
+        to: 'admin@example.com',
+        subject: 'Can we meet this week?',
+        body: 'Would love to grab 30 minutes to discuss next steps.',
+      }),
+      { from: 'jordan@client.test', to: 'admin@example.com' },
+    );
+    const { threads } = await admin.get('/api/threads?view=inbox');
+    const threadId = threads[0].id;
+
+    admin.envOverride = {
+      AI: makeMockAi((_model, _input, callIndex) => {
+        if (callIndex === 0) {
+          return {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    { id: 'tc1', type: 'function', function: { name: 'get_booking_links', arguments: JSON.stringify({}) } },
+                    { id: 'tc2', type: 'function', function: { name: 'get_upcoming_bookings', arguments: JSON.stringify({}) } },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        if (callIndex === 1) {
+          return {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    {
+                      id: 'tc3',
+                      type: 'function',
+                      function: {
+                        name: 'save_reply_draft',
+                        arguments: JSON.stringify({
+                          threadId,
+                          body: 'Hi Jordan,\n\nPick a time here: /book/admin/chat-sync\n\nBest,\nAdmin',
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return { choices: [{ message: { role: 'assistant', content: 'Drafted reply with /book/admin/chat-sync.' } }] };
+      }),
+    };
+
+    const res = await admin.post('/api/ai/chat', {
+      threadId,
+      messages: [{ role: 'user', content: 'Draft a reply with my booking link' }],
+    });
+    expect(res.toolCalls.map((t: { name: string }) => t.name)).toEqual(['get_booking_links', 'get_upcoming_bookings', 'save_reply_draft']);
+    expect(res.draft.html).toContain('/book/admin/chat-sync');
+  });
+
+  it('builds pure TypeScript RFC 5545 .ics invites and DST-safe zoned timestamps', () => {
+    const utcMs = zonedMinutesToUtc('2026-12-10', 9 * 60, 'America/New_York');
+    expect(new Date(utcMs).toISOString()).toBe('2026-12-10T14:00:00.000Z');
+    const ics = buildIcsInvite({
+      uid: 'u1@example.com',
+      method: 'REQUEST',
+      startTimeUtc: utcMs,
+      endTimeUtc: utcMs + 30 * 60_000,
+      summary: 'Intro, Call; Team',
+      description: 'Line 1\nLine 2',
+      organizerName: 'Host',
+      organizerEmail: 'host@example.com',
+      attendeeName: 'Guest',
+      attendeeEmail: 'guest@example.com',
+    });
+    expect(ics).toContain('SUMMARY:Intro\\, Call\\; Team');
+    expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2');
+  });
+});
+
+describe('Phase 2: DocuSeal-style Contracts & E-Sign (src/esign/*)', () => {
+  it('manages templates with placed fields in DOCS_BUCKET R2, tracks viewed/completed, seals PDF with SHA-256 certificate, and enforces multi-tenant isolation', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [box] = await admin.get('/api/mailboxes');
+
+    await ensureEsignTables(env.DB);
+
+    // Create a starter Mutual NDA template (stored in DOCS_BUCKET R2)
+    const tpl = await admin.post('/api/esign/templates', {
+      mailboxId: box.id,
+      title: 'Mutual NDA — Standard',
+      description: 'Mutual confidentiality agreement.',
+      mode: 'starter_nda',
+      governingLaw: 'State of California, USA',
+    });
+    expect(tpl.storageKind).toBe('r2');
+    expect(tpl.fields.length).toBeGreaterThanOrEqual(4);
+
+    // Update field coordinates like the visual Field Editor
+    const updatedTpl = await admin.patch(`/api/esign/templates/${tpl.id}`, {
+      fields: tpl.fields.map((f: { id: string; label: string }) => (f.id === 'sig-1' ? { ...f, label: 'Counterparty Signature' } : f)),
+    });
+    expect(updatedTpl.fields.find((f: { id: string }) => f.id === 'sig-1').label).toBe('Counterparty Signature');
+
+    // Verify PDF exists in DOCS_BUCKET
+    const r2TplObj = await env.DOCS_BUCKET!.get(tpl.fileKey.slice(3));
+    expect(r2TplObj).not.toBeNull();
+    const origPages = (await PDFDocument.load(new Uint8Array(await r2TplObj!.arrayBuffer()))).getPageCount();
+
+    // Send signature request
+    const created = await admin.post('/api/esign/requests', {
+      templateId: tpl.id,
+      mailboxId: box.id,
+      signerName: 'Morgan Partner',
+      signerEmail: 'morgan@partner.test',
+      sendEmail: true,
+    });
+    expect(created.emailSent).toBe(true);
+    const req = created.request;
+    expect(req.status).toBe('pending');
+    expect(req.signingPath).toMatch(/^\/sign\//);
+    expect(req.auditLog.map((e: { event: string }) => e.event)).toEqual(['created', 'sent']);
+
+    // Multi-tenant isolation: Bob cannot see Admin's template or request
+    await admin.post('/api/admin/users', {
+      email: 'bob@example.com',
+      name: 'Bob Member',
+      role: 'member',
+      password: 'bob temporary password',
+    });
+    const bob = new Client();
+    await bob.init();
+    await bob.post('/api/auth/login', { email: 'bob@example.com', password: 'bob temporary password' });
+    await bob.post('/api/account/password', { current: 'bob temporary password', next: 'bob permanent password 123' });
+    expect((await bob.get('/api/esign/templates')).templates).toHaveLength(0);
+    expect((await bob.get('/api/esign/requests')).requests).toHaveLength(0);
+    expect(await bob.status('DELETE', `/api/esign/templates/${tpl.id}`)).toBe(404);
+
+    // Public signing portal: opening logs viewed + IP + User-Agent
+    const signer = new Client();
+    const viewRes = await signer.request('GET', `/api/public/sign/${req.signingToken}`, undefined, {
+      'cf-connecting-ip': '203.0.113.42',
+      'user-agent': 'OpenInboxTestBrowser/1.0',
+    });
+    expect(viewRes.status).toBe(200);
+    const view = (await viewRes.json()) as { status: string; viewedAt: number; auditLog: Array<{ event: string; ipAddress: string }> };
+    expect(view.status).toBe('viewed');
+    expect(view.viewedAt).toBeTruthy();
+    expect(view.auditLog.find((e) => e.event === 'viewed')?.ipAddress).toBe('203.0.113.42');
+
+    // Missing required field is rejected with 400
+    expect(
+      await signer.status('POST', `/api/public/sign/${req.signingToken}`, {
+        signerName: 'Morgan Partner',
+        submissions: [{ fieldId: 'sig-1', mode: 'typed', value: 'Morgan Partner' }],
+        consentAccepted: true,
+      }),
+    ).toBe(400);
+
+    // Adopt & Sign with all required fields filled
+    const signed = await signer.post(`/api/public/sign/${req.signingToken}`, {
+      signerName: 'Morgan Partner',
+      submissions: [
+        { fieldId: 'sig-1', mode: 'typed', value: 'Morgan Partner' },
+        { fieldId: 'text-1', value: 'Morgan Partner, Partner Labs Inc.' },
+        { fieldId: 'init-1', mode: 'typed', value: 'MP' },
+        { fieldId: 'date-1', value: '2026-12-07' },
+      ],
+      consentAccepted: true,
+    });
+    expect(signed.status).toBe('completed');
+    expect(signed.documentHashSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(signed.emailSent).toBe(true);
+
+    // Verify sealed PDF in DOCS_BUCKET has appended Certificate of Completion page & exact SHA-256 match
+    const finalReq = await admin.get(`/api/esign/requests/${req.id}`);
+    expect(finalReq.status).toBe('completed');
+    expect(finalReq.signedFileKey).toMatch(/^r2:/);
+    const r2SignedObj = await env.DOCS_BUCKET!.get(finalReq.signedFileKey.slice(3));
+    expect(r2SignedObj).not.toBeNull();
+    const sealedBytes = new Uint8Array(await r2SignedObj!.arrayBuffer());
+    expect(await sha256Hex(sealedBytes)).toBe(signed.documentHashSha256);
+    expect((await PDFDocument.load(sealedBytes)).getPageCount()).toBe(origPages + 1);
+
+    // Re-signing blocked with 409
+    expect(
+      await signer.status('POST', `/api/public/sign/${req.signingToken}`, {
+        signerName: 'Morgan Partner',
+        submissions: [{ fieldId: 'sig-1', mode: 'typed', value: 'Morgan Partner' }],
+        consentAccepted: true,
+      }),
+    ).toBe(409);
+  });
+
+  it('falls back safely to chunked D1 storage when DOCS_BUCKET R2 binding is absent', async () => {
+    const admin = new Client({ DOCS_BUCKET: undefined });
+    await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+
+    const tpl = await admin.post('/api/esign/templates', {
+      mailboxId: box.id,
+      title: 'D1 Fallback NDA',
+      mode: 'starter_nda',
+    });
+    expect(tpl.storageKind).toBe('d1');
+    expect(tpl.fileKey).toMatch(/^d1:/);
+
+    // PDF downloads cleanly from D1 fallback
+    const pdfRes = await admin.request('GET', tpl.pdfUrl);
+    expect(pdfRes.status).toBe(200);
+    const bytes = new Uint8Array(await pdfRes.arrayBuffer());
+    expect(bytes.byteLength).toBeGreaterThan(500);
+  });
+
+  it('infuses list_signature_templates and create_signature_request into the AI Assistant side panel (draft-only)', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+
+    await deliver(
+      email({
+        from: 'Casey Founder <casey@startup.test>',
+        to: 'admin@example.com',
+        subject: 'Send NDA please',
+        body: 'Can you send over your NDA so we can share our architecture deck?',
+      }),
+      { from: 'casey@startup.test', to: 'admin@example.com' },
+    );
+    const { threads } = await admin.get('/api/threads?view=inbox');
+    const threadId = threads[0].id;
+
+    admin.envOverride = {
+      AI: makeMockAi((_model, _input, callIndex) => {
+        if (callIndex === 0) {
+          return {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [{ id: 't1', type: 'function', function: { name: 'list_signature_templates', arguments: JSON.stringify({}) } }],
+                },
+              },
+            ],
+          };
+        }
+        if (callIndex === 1) {
+          return {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    {
+                      id: 't2',
+                      type: 'function',
+                      function: {
+                        name: 'create_signature_request',
+                        arguments: JSON.stringify({
+                          templateTitle: 'Mutual NDA',
+                          signerName: 'Casey Founder',
+                          signerEmail: 'casey@startup.test',
+                          threadId,
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return {
+          choices: [{ message: { role: 'assistant', content: 'I generated a signing link for Casey and inserted it into your reply draft.' } }],
+        };
+      }),
+    };
+
+    const res = await admin.post('/api/ai/chat', {
+      threadId,
+      messages: [{ role: 'user', content: 'Draft an NDA reply for Casey' }],
+    });
+    expect(res.toolCalls.map((t: { name: string }) => t.name)).toEqual(['list_signature_templates', 'create_signature_request']);
+    expect(res.toolCalls.every((t: { ok: boolean }) => t.ok)).toBe(true);
+    expect(res.draft).toBeTruthy();
+    expect(res.draft.html).toContain('/sign/');
+    // Draft-only safety: AI never auto-sends emails
+    expect(fakes.state.resend.emails).toHaveLength(0);
+  });
+});

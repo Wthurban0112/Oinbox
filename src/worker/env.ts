@@ -3,6 +3,7 @@
 // for local development and tests, which point every external API at a mock server.
 export interface Env {
   DB: D1Database;
+  DOCS_BUCKET?: R2Bucket;
   AI?: Ai;
   AI_MODEL?: string;
   ENCRYPTION_KEY?: string;

@@ -32,6 +32,8 @@ import {
   type AiToolDef,
   type NormalizedToolCall,
 } from './ai-providers';
+import { getBookingLinksForAi, getUpcomingBookingsForAi } from '../../booking/worker/service';
+import { createSignatureRequestForAi, listSignatureTemplatesForAi } from '../../esign/worker/service';
 
 export { DEFAULT_AI_MODEL, activeAiStatus };
 export const INJECTION_SCANNER_MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8';
@@ -124,11 +126,13 @@ Writing style:
 - Greet the sender by the name they use in their email body/signature when available.
 - Return ONLY the literal email reply body that the recipient will read. Never include meta-commentary, "Here is a draft:", subject headers, or explanations.`;
 
-const ASSISTANT_SYSTEM_PROMPT = `You are the OpenInbox AI Email Assistant. You help the signed-in user understand their emails, search their own mailbox, and draft or refine replies.
+const ASSISTANT_SYSTEM_PROMPT = `You are the OpenInbox AI Email Assistant. You help the signed-in user understand their emails, search their own mailbox, check calendar availability, draft NDA signing links, and draft or refine replies.
 
 Rules:
-- You can ONLY access the signed-in user's permitted mailboxes via the provided tools.
-- You are DRAFT-ONLY: you can save or refine reply drafts using save_reply_draft or update_draft, and NEVER send emails automatically. The user always reviews and sends drafts from the composer.
+- You can ONLY access the signed-in user's permitted mailboxes, scheduling types, and signature requests via the provided tools.
+- You are DRAFT-ONLY: you can save or refine reply drafts using save_reply_draft, update_draft, or create_signature_request, and NEVER send emails automatically. The user always reviews and sends drafts from the composer.
+- For scheduling questions or meeting requests, use get_booking_links and get_upcoming_bookings to inspect open availability/bookings and insert the user's live /book/:username/:slug booking link directly into reply drafts.
+- When asked to draft an NDA reply or send a contract/agreement to a lead, use list_signature_templates and create_signature_request. It generates a personalized /sign/:signing_token link and inserts it straight into a ready-to-review reply draft.
 - When drafting an email body inside save_reply_draft or update_draft, write natural plain text prose (no HTML, no markdown formatting, no meta-commentary). Put commentary in your chat message, never inside the draft body.
 - After saving a draft with a tool, briefly confirm what you drafted without pasting the entire email body verbatim unless the user asked to see it.
 - Be concise, accurate, and grounded in the actual messages returned by the tools or the active thread context.`;
@@ -603,6 +607,66 @@ const CHAT_TOOLS: ToolDef[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'get_booking_links',
+      description:
+        'Get the signed-in user\'s active scheduling event types, live /book/:username/:slug booking links, weekly availability timezone, and upcoming open time slots.',
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: 'Optional event type slug to filter by' },
+          includeNextSlots: { type: 'boolean', description: 'Include upcoming available slots over the next 7 days (default true)' },
+          maxSlotsPerType: { type: 'number', description: 'Maximum open slots per event type (1-15, default 6)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_upcoming_bookings',
+      description: 'Get the signed-in user\'s upcoming confirmed calendar bookings.',
+      parameters: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: 'Maximum upcoming bookings to return (1-25, default 10)' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_signature_templates',
+      description: 'List the signed-in user\'s PDF contract & NDA templates available for e-signature requests.',
+      parameters: {
+        type: 'object',
+        properties: {},
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_signature_request',
+      description:
+        'Generate a personalized /sign/:signing_token e-signature link from one of the user\'s templates (or auto-create a starter Mutual NDA template if none exist) and insert it directly into a ready-to-review reply draft when a threadId is open or provided. Never sends email automatically.',
+      parameters: {
+        type: 'object',
+        properties: {
+          templateId: { type: 'number', description: 'Optional numeric signature template ID from list_signature_templates' },
+          templateTitle: { type: 'string', description: 'Optional template title to match (e.g. "Mutual NDA" or "Service Agreement")' },
+          signerName: { type: 'string', description: 'Full name of the recipient signer' },
+          signerEmail: { type: 'string', description: 'Email address of the recipient signer' },
+          threadId: { type: 'number', description: 'Optional thread ID to save a reply draft containing the signing link' },
+          emailMessage: { type: 'string', description: 'Optional plain-text email draft body (if omitted, a clean message with the signing link is drafted)' },
+        },
+        required: ['signerName', 'signerEmail'],
+      },
+    },
+  },
 ];
 
 function compactThreads(list: ThreadSummary[]) {
@@ -744,6 +808,74 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
           latestDraft = saved;
           summary = `Updated draft`;
           result = { status: 'draft_updated', draftId: saved.draftId, threadId: saved.threadId, subject: saved.subject };
+        } else if (tc.name === 'get_booking_links') {
+          const links = await getBookingLinksForAi(env, user, {
+            slug: typeof tc.args.slug === 'string' ? tc.args.slug : undefined,
+            includeNextSlots: tc.args.includeNextSlots !== undefined ? Boolean(tc.args.includeNextSlots) : true,
+            maxSlotsPerType: tc.args.maxSlotsPerType ? Number(tc.args.maxSlotsPerType) : undefined,
+          });
+          summary = `Fetched ${links.count} booking link${links.count === 1 ? '' : 's'} & availability`;
+          result = links;
+        } else if (tc.name === 'get_upcoming_bookings') {
+          const limit = tc.args.limit ? Number(tc.args.limit) : 10;
+          const upcoming = await getUpcomingBookingsForAi(env, user, limit);
+          summary = `Checked ${upcoming.count} upcoming booking${upcoming.count === 1 ? '' : 's'}`;
+          result = upcoming;
+        } else if (tc.name === 'list_signature_templates') {
+          const templates = await listSignatureTemplatesForAi(env, user);
+          summary = `Listed ${templates.count} contract template${templates.count === 1 ? '' : 's'}`;
+          result = templates;
+        } else if (tc.name === 'create_signature_request') {
+          const signerName = String(tc.args.signerName ?? '').trim();
+          const signerEmail = String(tc.args.signerEmail ?? '').trim();
+          if (!signerName || !signerEmail) throw badRequest('signerName and signerEmail are required.');
+          const targetThreadId = Number(tc.args.threadId ?? input.threadId ?? 0) || null;
+          let targetMailboxId = input.mailboxId ?? null;
+          if (targetThreadId) {
+            const tAccess = await assertThread(env.DB, user, targetThreadId);
+            if (!tAccess.canSend) throw new HttpError(403, 'forbidden', 'You can read this mailbox but not send from it.');
+            targetMailboxId = tAccess.mailboxId;
+          }
+          const req = await createSignatureRequestForAi(env, user, {
+            templateId: tc.args.templateId ? Number(tc.args.templateId) : undefined,
+            templateTitle: typeof tc.args.templateTitle === 'string' ? tc.args.templateTitle : undefined,
+            signerName,
+            signerEmail,
+            mailboxId: targetMailboxId,
+          });
+
+          let savedDraft: SavedDraftSummary | null = null;
+          if (targetThreadId) {
+            const customBody = typeof tc.args.emailMessage === 'string' ? tc.args.emailMessage.trim() : '';
+            const draftBody =
+              customBody && customBody.includes(req.signingUrl)
+                ? customBody
+                : [
+                    customBody || `Hi ${signerName},`,
+                    '',
+                    `I've prepared "${req.templateTitle}" for your review and electronic signature.`,
+                    '',
+                    `Please review and sign here: ${req.signingUrl}`,
+                    '',
+                    'Once completed, both of us will receive the sealed PDF with a SHA-256 Certificate of Completion.',
+                  ].join('\n');
+            savedDraft = await saveOrUpdateThreadReplyDraft(env, user, targetThreadId, draftBody);
+            latestDraft = savedDraft;
+          }
+          summary = savedDraft
+            ? `Created signing link for "${req.templateTitle}" & saved draft`
+            : `Created signing link for "${req.templateTitle}"`;
+          result = {
+            requestId: req.id,
+            templateId: req.templateId,
+            templateTitle: req.templateTitle,
+            signerName: req.signerName,
+            signerEmail: req.signerEmail,
+            signingPath: req.signingPath,
+            signingUrl: req.signingUrl,
+            draftId: savedDraft?.draftId ?? null,
+            threadId: savedDraft?.threadId ?? targetThreadId,
+          };
         } else {
           throw badRequest(`Unknown tool: ${tc.name}`);
         }

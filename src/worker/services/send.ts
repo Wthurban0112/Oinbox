@@ -596,3 +596,106 @@ export async function sendSystemReply(
   ]);
   await deliver(env, settings, id);
 }
+
+// Sends a transactional notification email (such as booking .ics invites or signed PDF copies)
+// through the mailbox domain's configured sending provider. Fails gracefully when no provider is set up.
+export async function sendTransactionalEmail(
+  env: Env,
+  input: {
+    mailboxId: number;
+    from: Address;
+    to: Address[];
+    cc?: Address[];
+    subject: string;
+    text: string;
+    html?: string | null;
+    headers?: Record<string, string>;
+    attachments?: OutgoingAttachment[];
+  },
+): Promise<{ sent: boolean; provider?: string; error?: string }> {
+  const db = env.DB;
+  const to = cleanList(input.to);
+  const cc = cleanList(input.cc ?? []);
+  const recipients = [...to, ...cc];
+  if (!recipients.length) return { sent: false, error: 'No valid recipients.' };
+
+  try {
+    const suppressed = await all<{ address: string }>(
+      db,
+      `SELECT address FROM suppressions WHERE address IN (${placeholders(recipients.length)})`,
+      ...recipients.map((r) => r.address),
+    );
+    const blocked = new Set(suppressed.map((s) => s.address));
+    const filteredTo = to.filter((r) => !blocked.has(r.address));
+    const filteredCc = cc.filter((r) => !blocked.has(r.address));
+    if (!filteredTo.length && !filteredCc.length) return { sent: false, error: 'Recipients are suppressed.' };
+
+    const candidates = await providerCandidates(db, domainOf(input.from.address));
+    const now = Date.now();
+    const messageId = newMessageId(domainOf(input.from.address));
+    const attachments = input.attachments ?? [];
+    const extraHeaders: Record<string, string> = {
+      'Auto-Submitted': 'auto-generated',
+      ...(input.headers ?? {}),
+    };
+    const raw = buildMime({
+      from: input.from,
+      to: filteredTo,
+      cc: filteredCc,
+      subject: input.subject,
+      text: input.text,
+      html: input.html ?? null,
+      messageId,
+      inReplyTo: null,
+      references: [messageId],
+      date: new Date(now),
+      headers: extraHeaders,
+      attachments,
+    });
+    const outgoing: OutgoingMessage = {
+      from: input.from,
+      to: filteredTo,
+      cc: filteredCc,
+      bcc: [],
+      subject: input.subject,
+      text: input.text,
+      html: input.html ?? null,
+      messageId,
+      inReplyTo: null,
+      references: [messageId],
+      headers: extraHeaders,
+      attachments,
+      raw,
+    };
+
+    const totalRecipients = filteredTo.length + filteredCc.length;
+    let lastError = '';
+    for (const p of candidates) {
+      const room = remaining(await quotaUse(db, p));
+      if (room !== null && room < totalRecipients) {
+        lastError = `${p.name} has reached its sending limit.`;
+        continue;
+      }
+      try {
+        const adapter = await adapterFor(env, p);
+        await adapter.send(outgoing);
+        await db.batch([
+          quotaStmt(db, p.id, Math.max(1, totalRecipients)),
+          dailyStatStmt(db, input.mailboxId, 'sent'),
+          counterStmt(db, 'sent', 1),
+        ]);
+        log('transactional.sent', { mailboxId: input.mailboxId, provider: p.type, subject: input.subject.slice(0, 80) });
+        return { sent: true, provider: p.type };
+      } catch (e) {
+        lastError = errorMessage(e);
+        logError('transactional.provider_failed', e, { provider: p.type });
+        if (!(e instanceof ProviderError) || !e.retryable) break;
+      }
+    }
+    return { sent: false, error: lastError || 'No provider could send this message.' };
+  } catch (e) {
+    const err = errorMessage(e);
+    log('transactional.skipped', { mailboxId: input.mailboxId, reason: err });
+    return { sent: false, error: err };
+  }
+}

@@ -21,6 +21,9 @@ import { ai } from './routes/ai';
 import { admin } from './routes/admin';
 import { webhooks } from './routes/webhooks';
 import { bimi } from './routes/bimi';
+import { publicRoutes } from './routes/public';
+import { bookingRoutes } from '../booking/worker/routes';
+import { esignRoutes } from '../esign/worker/routes';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -51,7 +54,7 @@ app.use('*', async (c, next) => {
   }
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('Referrer-Policy', 'no-referrer');
-  c.header('X-Frame-Options', 'DENY');
+  if (!c.res.headers.has('X-Frame-Options')) c.header('X-Frame-Options', 'DENY');
   if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');
 });
 
@@ -75,7 +78,7 @@ app.use('*', async (c, next) => {
   await migrated(c.env);
   c.set('settings', await loadSettings(c.env.DB));
   const path = c.req.path;
-  if (path.startsWith('/api/webhooks/') || path.startsWith('/api/bimi/')) return next();
+  if (path.startsWith('/api/webhooks/') || path.startsWith('/api/bimi/') || path.startsWith('/api/public/')) return next();
   const s = await loadSession(c);
   c.set('user', s?.user ?? null);
   c.set('session', s?.session ?? null);
@@ -89,6 +92,7 @@ app.route('/setup', setup);
 app.route('/auth', auth);
 app.route('/webhooks', webhooks);
 app.route('/bimi', bimi);
+app.route('/public', publicRoutes);
 
 // A forced password change still allows changing the password (and reading the session).
 app.use('/account/*', async (c, next) => {
@@ -104,3 +108,5 @@ app.use('*', requireUser);
 app.route('/', mail);
 app.route('/', compose);
 app.route('/', ai);
+app.route('/', bookingRoutes);
+app.route('/', esignRoutes);

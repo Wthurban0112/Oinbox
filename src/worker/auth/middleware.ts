@@ -15,6 +15,8 @@ export const csrfProtection: MiddlewareHandler<AppBindings> = async (c, next) =>
   if (origin && origin !== self) throw new HttpError(403, 'csrf', 'Cross-site request blocked.');
   const site = c.req.header('sec-fetch-site');
   if (!origin && site && site !== 'same-origin' && site !== 'none') throw new HttpError(403, 'csrf', 'Cross-site request blocked.');
+  // Public booking & signing endpoints serve unauthenticated external guests; same-origin checks still apply above.
+  if (c.req.path.startsWith('/api/public/')) return next();
   const cookie = getCookie(c, CSRF_COOKIE);
   const header = c.req.header('x-csrf-token');
   if (!cookie || !header || cookie !== header) throw new HttpError(403, 'csrf', 'Your session token is missing or stale. Reload the page.');

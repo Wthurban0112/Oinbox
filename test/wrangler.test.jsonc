@@ -8,5 +8,8 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "openinbox", "database_id": "local-test" },
     { "binding": "MIGRATE_DB", "database_name": "migrate-test", "database_id": "local-migrate-test" }
+  ],
+  "r2_buckets": [
+    { "binding": "DOCS_BUCKET", "bucket_name": "openinbox-documents-test" }
   ]
 }

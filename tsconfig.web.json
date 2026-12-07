@@ -5,5 +5,5 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["src/web", "src/shared"]
+  "include": ["src/web", "src/shared", "src/booking/web", "src/booking/shared", "src/esign/web", "src/esign/shared"]
 }

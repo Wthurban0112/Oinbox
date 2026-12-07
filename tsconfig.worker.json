@@ -4,5 +4,5 @@
     "lib": ["ES2023"],
     "types": ["@cloudflare/workers-types", "node", "vite/client"]
   },
-  "include": ["src/worker", "src/shared"]
+  "include": ["src/worker", "src/shared", "src/booking/worker", "src/booking/shared", "src/esign/worker", "src/esign/shared"]
 }

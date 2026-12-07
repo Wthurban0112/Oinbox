@@ -1,3 +1,6 @@
+import { ensureBookingTables } from '../../booking/worker/schema';
+import { ensureEsignTables } from '../../esign/worker/schema';
+
 // Applies the bundled D1 migrations from inside the Worker, so a deploy works whichever command
 // built it (the Deploy button's `npm run deploy`, the dashboard's plain `npx wrangler deploy`, or
 // Sync upstream). It keeps wrangler's own bookkeeping table, so `wrangler d1 migrations apply`
@@ -21,6 +24,8 @@ let done: Promise<void> | null = null;
 export function ensureMigrated(db: D1Database): Promise<void> {
   return (done ??= migrate(db)
     .then(() => ensureAiColumns(db))
+    .then(() => ensureBookingTables(db))
+    .then(() => ensureEsignTables(db))
     .then(
       () => undefined,
       (e) => {
