@@ -441,4 +441,176 @@ describe('Phase 2: DocuSeal-style Contracts & E-Sign (src/esign/*)', () => {
     // Draft-only safety: AI never auto-sends emails
     expect(fakes.state.resend.emails).toHaveLength(0);
   });
+
+  it('supports two-party sequential signing, separate post-signing packet delivery, and Chain-to-Booking CTA', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Build a 1-page Company Policy PDF to attach separately after all parties sign
+    const policyDoc = await PDFDocument.create();
+    policyDoc.addPage([612, 792]).drawText('Acme Company Policy v1');
+    const policyBytes = await policyDoc.save();
+    const policyB64 = Buffer.from(policyBytes).toString('base64');
+
+    const tpl = await admin.post('/api/esign/templates', {
+      mailboxId: box.id,
+      title: 'Dual-Company Mutual NDA',
+      mode: 'starter_nda',
+      postSignAttachmentBase64: `data:application/pdf;base64,${policyB64}`,
+      postSignAttachmentName: 'Company_Policy.pdf',
+      postSignDeliveryMode: 'separate_attachment',
+      postSignBookingUrl: '/book/admin/kickoff-30m',
+      postSignMessage: 'Welcome aboard! Review our policy and book your kickoff call below.',
+    });
+    expect(tpl.hasPostSignAttachment).toBe(true);
+    expect(tpl.postSignAttachmentName).toBe('Company_Policy.pdf');
+    expect(tpl.postSignDeliveryMode).toBe('separate_attachment');
+
+    // Create a two-party request: External Recipient signs first -> Internal Countersigner signs second
+    const created = await admin.post('/api/esign/requests', {
+      templateId: tpl.id,
+      mailboxId: box.id,
+      signerName: 'Dana External',
+      signerEmail: 'dana@counterparty.test',
+      countersignerName: 'Alex Internal',
+      countersignerEmail: 'alex@example.com',
+      signingOrder: 'recipient_first',
+      sendEmail: true,
+    });
+    const req = created.request;
+    expect(req.signers).toHaveLength(2);
+    const partyB = req.signers.find((s: { role: string }) => s.role === 'recipient');
+    const partyA = req.signers.find((s: { role: string }) => s.role === 'sender');
+    expect(partyB.status).toBe('pending');
+    expect(partyA.status).toBe('waiting');
+    expect(partyB.signingToken).not.toBe(partyA.signingToken);
+
+    const guest = new Client();
+
+    // Countersigner cannot sign out of order while status === 'waiting'
+    expect(
+      await guest.status('POST', `/api/public/sign/${partyA.signingToken}`, {
+        signerName: 'Alex Internal',
+        submissions: [
+          { fieldId: 'sender-sig-1', mode: 'typed', value: 'Alex Internal' },
+          { fieldId: 'sender-text-1', value: 'Alex Internal, CEO' },
+          { fieldId: 'sender-date-1', value: '2026-12-07' },
+        ],
+        consentAccepted: true,
+      }),
+    ).toBe(409);
+
+    // Party B (External Recipient) views and signs first -> awaits countersignature, does NOT finalize yet
+    await guest.get(`/api/public/sign/${partyB.signingToken}`);
+    const step1 = await guest.post(`/api/public/sign/${partyB.signingToken}`, {
+      signerName: 'Dana External',
+      submissions: [
+        { fieldId: 'sig-1', mode: 'typed', value: 'Dana External' },
+        { fieldId: 'text-1', value: 'Dana External, Counterparty LLC' },
+        { fieldId: 'date-1', value: '2026-12-07' },
+      ],
+      consentAccepted: true,
+    });
+    expect(step1.status).toBe('awaiting_countersign');
+    expect(step1.documentHashSha256).toBeNull();
+    expect(step1.nextSignerEmail).toBe('alex@example.com');
+    expect(step1.emailSent).toBe(true);
+
+    // Verify internal countersigner received automated countersign email with their unique link
+    const csMail = fakes.state.resend.emails.find((m) => JSON.stringify(m.to ?? '').includes('alex@example.com'));
+    expect(csMail).toBeTruthy();
+    expect(JSON.stringify(csMail)).toContain(`/sign/${partyA.signingToken}`);
+
+    // Request is still NOT completed yet
+    const midReq = await admin.get(`/api/esign/requests/${req.id}`);
+    expect(midReq.status).not.toBe('completed');
+    expect(midReq.awaitingCountersign).toBe(true);
+
+    // Party A (Internal Countersigner) opens their link, sees Party B's prior submissions, and countersigns -> finalizes!
+    const csView = await guest.get(`/api/public/sign/${partyA.signingToken}`);
+    expect(csView.currentSigner.role).toBe('sender');
+    expect(csView.priorSubmissions.length).toBeGreaterThanOrEqual(3);
+
+    const beforeEmails = fakes.state.resend.emails.length;
+    const step2 = await guest.post(`/api/public/sign/${partyA.signingToken}`, {
+      signerName: 'Alex Internal',
+      submissions: [
+        { fieldId: 'sender-sig-1', mode: 'typed', value: 'Alex Internal' },
+        { fieldId: 'sender-text-1', value: 'Alex Internal, CEO' },
+        { fieldId: 'sender-date-1', value: '2026-12-07' },
+      ],
+      consentAccepted: true,
+    });
+    expect(step2.status).toBe('completed');
+    expect(step2.documentHashSha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(step2.emailSent).toBe(true);
+
+    // Final completion emails delivered to all parties (recipient, countersigner, host mailbox)
+    const completionEmails = fakes.state.resend.emails.slice(beforeEmails);
+    expect(completionEmails.length).toBe(3);
+    const danaFinal = completionEmails.find((m) => JSON.stringify(m.to ?? '').includes('dana@counterparty.test')) as {
+      attachments?: Array<{ filename: string }>;
+      html?: string;
+      text?: string;
+    };
+    expect(danaFinal).toBeTruthy();
+    expect(danaFinal.attachments?.map((a) => a.filename)).toContain('Company_Policy.pdf');
+    expect(danaFinal.attachments?.length).toBe(2);
+    expect(JSON.stringify(danaFinal)).toContain('/book/admin/kickoff-30m');
+  });
+
+  it('merges a multi-page custom PDF packet right before the SHA-256 Audit Certificate in merge_into_pdf mode', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Create a 2-page Onboarding Guide PDF to merge into the finalized signed agreement
+    const guide = await PDFDocument.create();
+    guide.addPage([612, 792]).drawText('Onboarding Guide - Page 1');
+    guide.addPage([612, 792]).drawText('Onboarding Guide - Page 2');
+    const guideB64 = Buffer.from(await guide.save()).toString('base64');
+
+    const tpl = await admin.post('/api/esign/templates', {
+      mailboxId: box.id,
+      title: 'NDA + Merged Welcome Packet',
+      mode: 'starter_nda',
+      postSignAttachmentBase64: `data:application/pdf;base64,${guideB64}`,
+      postSignAttachmentName: 'Onboarding_Guide.pdf',
+      postSignDeliveryMode: 'merge_into_pdf',
+    });
+    const origObj = await env.DOCS_BUCKET!.get(tpl.fileKey.slice(3));
+    const origPages = (await PDFDocument.load(new Uint8Array(await origObj!.arrayBuffer()))).getPageCount();
+
+    const { request: req } = await admin.post('/api/esign/requests', {
+      templateId: tpl.id,
+      mailboxId: box.id,
+      signerName: 'Sam Client',
+      signerEmail: 'sam@client.test',
+      sendEmail: false,
+    });
+
+    const guest = new Client();
+    const signed = await guest.post(`/api/public/sign/${req.signingToken}`, {
+      signerName: 'Sam Client',
+      submissions: [
+        { fieldId: 'sig-1', mode: 'typed', value: 'Sam Client' },
+        { fieldId: 'text-1', value: 'Sam Client, Client Inc.' },
+        { fieldId: 'date-1', value: '2026-12-07' },
+      ],
+      consentAccepted: true,
+    });
+    expect(signed.status).toBe('completed');
+
+    const finalReq = await admin.get(`/api/esign/requests/${req.id}`);
+    const sealedObj = await env.DOCS_BUCKET!.get(finalReq.signedFileKey.slice(3));
+    const sealedBytes = new Uint8Array(await sealedObj!.arrayBuffer());
+    expect(await sha256Hex(sealedBytes)).toBe(signed.documentHashSha256);
+
+    // Combined PDF has: original agreement pages + 2 merged guide pages + 1 Audit Certificate page!
+    const combinedDoc = await PDFDocument.load(sealedBytes);
+    expect(combinedDoc.getPageCount()).toBe(origPages + 2 + 1);
+  });
 });

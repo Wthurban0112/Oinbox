@@ -25,6 +25,7 @@ import {
 const fieldSchema = z.object({
   id: z.string().min(1).max(64),
   type: z.enum(['signature', 'initials', 'date', 'text']),
+  role: z.enum(['recipient', 'sender']).optional(),
   page: z.number().int().min(1).max(500),
   x: z.number().min(0).max(1),
   y: z.number().min(0).max(1),
@@ -46,6 +47,12 @@ const createTemplateSchema = z.object({
   pdfBase64: z.string().max(22_000_000).optional(),
   fields: z.array(fieldSchema).max(100).optional(),
   governingLaw: z.string().max(120).optional(),
+  postSignAttachmentBase64: z.string().max(22_000_000).optional(),
+  postSignAttachmentName: z.string().trim().max(160).optional(),
+  postSignAttachmentContentType: z.string().trim().max(120).optional(),
+  postSignDeliveryMode: z.enum(['separate_attachment', 'merge_into_pdf']).optional(),
+  postSignBookingUrl: z.string().trim().max(500).nullable().optional(),
+  postSignMessage: z.string().max(2000).optional(),
 });
 
 const updateTemplateSchema = z.object({
@@ -53,6 +60,13 @@ const updateTemplateSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   description: z.string().max(2000).optional(),
   fields: z.array(fieldSchema).max(100).optional(),
+  postSignAttachmentBase64: z.string().max(22_000_000).optional(),
+  postSignAttachmentName: z.string().trim().max(160).optional(),
+  postSignAttachmentContentType: z.string().trim().max(120).optional(),
+  removePostSignAttachment: z.boolean().optional(),
+  postSignDeliveryMode: z.enum(['separate_attachment', 'merge_into_pdf']).optional(),
+  postSignBookingUrl: z.string().trim().max(500).nullable().optional(),
+  postSignMessage: z.string().max(2000).optional(),
 });
 
 const createRequestSchema = z.object({
@@ -60,6 +74,9 @@ const createRequestSchema = z.object({
   mailboxId: z.number().int().positive().nullable().optional(),
   signerName: z.string().trim().min(1).max(120),
   signerEmail: z.string().trim().email().max(254),
+  countersignerName: z.string().trim().max(120).nullable().optional(),
+  countersignerEmail: z.string().trim().email().max(254).or(z.literal('')).nullable().optional(),
+  signingOrder: z.enum(['recipient_first', 'sender_first']).optional(),
   sendEmail: z.boolean().optional(),
   message: z.string().max(2000).optional(),
 });

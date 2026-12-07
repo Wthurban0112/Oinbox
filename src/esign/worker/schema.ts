@@ -1,6 +1,7 @@
 // Self-initializing D1 schema for the Contracts & E-Sign module.
-// Mirrors src/worker/db/migrations/0013_esign.sql using CREATE TABLE IF NOT EXISTS so
-// auto-deployed Workers immediately work on existing live D1 databases without manual CLI steps.
+// Mirrors migrations 0013_esign.sql and 0014_esign_multiparty.sql safely using
+// CREATE TABLE IF NOT EXISTS and PRAGMA table_info column checks so live D1 databases
+// upgrade automatically on first request without manual CLI migration steps.
 
 export async function ensureEsignTables(db: D1Database): Promise<void> {
   await db.batch([
@@ -13,6 +14,12 @@ export async function ensureEsignTables(db: D1Database): Promise<void> {
         description TEXT NOT NULL DEFAULT '',
         file_key TEXT NOT NULL,
         fields_json TEXT NOT NULL DEFAULT '[]',
+        post_sign_attachment_key TEXT,
+        post_sign_attachment_name TEXT,
+        post_sign_attachment_content_type TEXT,
+        post_sign_delivery_mode TEXT NOT NULL DEFAULT 'separate_attachment' CHECK (post_sign_delivery_mode IN ('separate_attachment', 'merge_into_pdf')),
+        post_sign_booking_url TEXT,
+        post_sign_message TEXT NOT NULL DEFAULT '',
         created_at INTEGER NOT NULL
       )`,
     ),
@@ -35,6 +42,24 @@ export async function ensureEsignTables(db: D1Database): Promise<void> {
       )`,
     ),
     db.prepare(
+      `CREATE TABLE IF NOT EXISTS signature_request_signers (
+        id INTEGER PRIMARY KEY,
+        request_id INTEGER NOT NULL REFERENCES signature_requests(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK (role IN ('recipient', 'sender')),
+        signing_order INTEGER NOT NULL DEFAULT 1,
+        signer_name TEXT NOT NULL,
+        signer_email TEXT NOT NULL,
+        signing_token TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('waiting', 'pending', 'viewed', 'signed', 'declined')),
+        submissions_json TEXT NOT NULL DEFAULT '[]',
+        signer_ip TEXT,
+        signer_user_agent TEXT,
+        viewed_at INTEGER,
+        signed_at INTEGER,
+        created_at INTEGER NOT NULL
+      )`,
+    ),
+    db.prepare(
       `CREATE TABLE IF NOT EXISTS signature_file_chunks (
         file_key TEXT NOT NULL,
         chunk_index INTEGER NOT NULL,
@@ -45,5 +70,28 @@ export async function ensureEsignTables(db: D1Database): Promise<void> {
     db.prepare('CREATE INDEX IF NOT EXISTS idx_signature_templates_user ON signature_templates(user_id, created_at DESC)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_signature_requests_user ON signature_requests(user_id, created_at DESC)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_signature_requests_token ON signature_requests(signing_token)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_sig_req_signers_req ON signature_request_signers(request_id, signing_order ASC)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_sig_req_signers_token ON signature_request_signers(signing_token)'),
   ]);
+
+  // Backfill new columns on existing live signature_templates tables if 0013 ran before 0014.
+  const { results } = await db.prepare('PRAGMA table_info(signature_templates)').all<{ name: string }>();
+  if (!results?.length) return;
+  const cols = new Set(results.map((c) => c.name));
+  const alters: Array<[string, string]> = [
+    ['post_sign_attachment_key', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_key TEXT'],
+    ['post_sign_attachment_name', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_name TEXT'],
+    ['post_sign_attachment_content_type', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_content_type TEXT'],
+    [
+      'post_sign_delivery_mode',
+      "ALTER TABLE signature_templates ADD COLUMN post_sign_delivery_mode TEXT NOT NULL DEFAULT 'separate_attachment' CHECK (post_sign_delivery_mode IN ('separate_attachment', 'merge_into_pdf'))",
+    ],
+    ['post_sign_booking_url', 'ALTER TABLE signature_templates ADD COLUMN post_sign_booking_url TEXT'],
+    ['post_sign_message', "ALTER TABLE signature_templates ADD COLUMN post_sign_message TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, sql] of alters) {
+    if (!cols.has(col)) {
+      await db.prepare(sql).run().catch(() => undefined);
+    }
+  }
 }
