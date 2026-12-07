@@ -246,8 +246,16 @@ export function AiPanel({
   };
 
   const suggestions = threadId
-    ? ['Summarize this conversation', 'Draft a polite reply', 'What questions or action items are here?']
-    : ['Show my latest unread emails', 'Search for invoices or receipts', 'Find recent conversations needing a reply'];
+    ? [
+        'Summarize this conversation',
+        'Check my availability and draft a reply with meeting times',
+        'Draft a Mutual NDA & signing link for this contact',
+      ]
+    : [
+        'Show my latest unread emails',
+        'What meetings do I have upcoming?',
+        'Check my signature request statuses',
+      ];
 
   const unavailable = status.data && !status.data.available;
   const scopeLabel = activeThread.data

@@ -1,5 +1,5 @@
 import { lazy, Suspense } from 'react';
-import { Navigate, Route, Routes } from 'react-router';
+import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { useSession } from './lib/session';
 import { errorText } from './lib/api';
 import { PageSpinner } from './components/ui/misc';
@@ -15,8 +15,12 @@ import { AppShell } from './components/layout/AppShell';
 const MailPage = lazy(() => import('./pages/mail/MailPage'));
 const AdminRoutes = lazy(() => import('./pages/admin/AdminRoutes'));
 const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
+const SchedulingPage = lazy(() => import('./pages/scheduling/SchedulingPage'));
+const EsignPage = lazy(() => import('./pages/esign/EsignPage'));
+const PublicBookPage = lazy(() => import('./pages/public/PublicBookPage'));
+const PublicSignPage = lazy(() => import('./pages/public/PublicSignPage'));
 
-export function App() {
+function AuthenticatedApp() {
   const { data: session, isLoading, error, refetch } = useSession();
   if (isLoading) return <PageSpinner />;
   if (!session) {
@@ -52,6 +56,8 @@ export function App() {
       <Routes>
         <Route element={<AppShell />}>
           <Route path="/mail/*" element={<MailPage />} />
+          <Route path="/scheduling/*" element={<SchedulingPage />} />
+          <Route path="/esign/*" element={<EsignPage />} />
           {isAdmin && <Route path="/admin/*" element={<AdminRoutes />} />}
           <Route path="/settings/*" element={<SettingsPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
@@ -60,4 +66,19 @@ export function App() {
       </Routes>
     </Suspense>
   );
+}
+
+export function App() {
+  const loc = useLocation();
+  if (loc.pathname.startsWith('/book/') || loc.pathname.startsWith('/sign/')) {
+    return (
+      <Suspense fallback={<PageSpinner />}>
+        <Routes>
+          <Route path="/book/:slug" element={<PublicBookPage />} />
+          <Route path="/sign/:token" element={<PublicSignPage />} />
+        </Routes>
+      </Suspense>
+    );
+  }
+  return <AuthenticatedApp />;
 }
