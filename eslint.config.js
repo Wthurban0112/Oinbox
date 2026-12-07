@@ -15,7 +15,7 @@ export default defineConfig(
     },
   },
   {
-    files: ['src/web/**/*.{ts,tsx}', 'src/booking/web/**/*.{ts,tsx}'],
+    files: ['src/web/**/*.{ts,tsx}', 'src/booking/web/**/*.{ts,tsx}', 'src/esign/web/**/*.{ts,tsx}'],
     plugins: { 'react-hooks': reactHooks },
     languageOptions: { globals: globals.browser },
     rules: {

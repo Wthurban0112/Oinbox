@@ -16,10 +16,10 @@ const MailPage = lazy(() => import('./pages/mail/MailPage'));
 const AdminRoutes = lazy(() => import('./pages/admin/AdminRoutes'));
 const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
 const CalendarBookingPage = lazy(() => import('../booking/web/CalendarBookingPage'));
-const EsignPage = lazy(() => import('./pages/esign/EsignPage'));
+const ContractsEsignPage = lazy(() => import('../esign/web/ContractsEsignPage'));
 const PublicBookPage = lazy(() => import('../booking/web/PublicBookPage'));
 const PublicCancelPage = lazy(() => import('../booking/web/PublicCancelPage'));
-const PublicSignPage = lazy(() => import('./pages/public/PublicSignPage'));
+const PublicSignPage = lazy(() => import('../esign/web/PublicSignPage'));
 
 function AuthenticatedApp() {
   const { data: session, isLoading, error, refetch } = useSession();
@@ -59,7 +59,7 @@ function AuthenticatedApp() {
           <Route path="/mail/*" element={<MailPage />} />
           <Route path="/calendar/*" element={<CalendarBookingPage />} />
           <Route path="/scheduling/*" element={<Navigate to="/calendar" replace />} />
-          <Route path="/esign/*" element={<EsignPage />} />
+          <Route path="/esign/*" element={<ContractsEsignPage />} />
           {isAdmin && <Route path="/admin/*" element={<AdminRoutes />} />}
           <Route path="/settings/*" element={<SettingsPage />} />
           <Route path="/login" element={<Navigate to="/" replace />} />
@@ -78,7 +78,7 @@ export function App() {
         <Routes>
           <Route path="/book/cancel/:cancel_token" element={<PublicCancelPage />} />
           <Route path="/book/:username/:slug" element={<PublicBookPage />} />
-          <Route path="/sign/:token" element={<PublicSignPage />} />
+          <Route path="/sign/:signing_token" element={<PublicSignPage />} />
         </Routes>
       </Suspense>
     );

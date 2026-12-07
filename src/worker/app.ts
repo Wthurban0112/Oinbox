@@ -23,7 +23,7 @@ import { webhooks } from './routes/webhooks';
 import { bimi } from './routes/bimi';
 import { publicRoutes } from './routes/public';
 import { bookingRoutes } from '../booking/worker/routes';
-import { esign } from './routes/esign';
+import { esignRoutes } from '../esign/worker/routes';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -109,4 +109,4 @@ app.route('/', mail);
 app.route('/', compose);
 app.route('/', ai);
 app.route('/', bookingRoutes);
-app.route('/', esign);
+app.route('/', esignRoutes);

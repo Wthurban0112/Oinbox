@@ -26,8 +26,8 @@
   },
   "r2_buckets": [
     {
-      "binding": "DOCS_R2",
-      "bucket_name": "openinbox-docs"
+      "binding": "DOCS_BUCKET",
+      "bucket_name": "openinbox-documents"
     }
   ],
   "triggers": {

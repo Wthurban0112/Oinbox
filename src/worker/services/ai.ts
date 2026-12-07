@@ -33,7 +33,7 @@ import {
   type NormalizedToolCall,
 } from './ai-providers';
 import { getBookingLinksForAi, getUpcomingBookingsForAi } from '../../booking/worker/service';
-import { createSignatureRequest, listSignatureRequests } from './esign';
+import { createSignatureRequestForAi, listSignatureTemplatesForAi } from '../../esign/worker/service';
 
 export { DEFAULT_AI_MODEL, activeAiStatus };
 export const INJECTION_SCANNER_MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8';
@@ -130,9 +130,9 @@ const ASSISTANT_SYSTEM_PROMPT = `You are the OpenInbox AI Email Assistant. You h
 
 Rules:
 - You can ONLY access the signed-in user's permitted mailboxes, scheduling types, and signature requests via the provided tools.
-- You are DRAFT-ONLY: you can save or refine reply drafts using save_reply_draft, update_draft, or draft_nda_and_signing_link, and NEVER send emails automatically. The user always reviews and sends drafts from the composer.
+- You are DRAFT-ONLY: you can save or refine reply drafts using save_reply_draft, update_draft, or create_signature_request, and NEVER send emails automatically. The user always reviews and sends drafts from the composer.
 - For scheduling questions or meeting requests, use get_booking_links and get_upcoming_bookings to inspect open availability/bookings and insert the user's live /book/:username/:slug booking link directly into reply drafts.
-- When asked to prepare or send an NDA / signing link for a contact or email thread, use draft_nda_and_signing_link. It generates a Mutual NDA PDF, creates a cryptographic signing envelope, and saves a ready-to-review reply draft containing the signing link.
+- When asked to draft an NDA reply or send a contract/agreement to a lead, use list_signature_templates and create_signature_request. It generates a personalized /sign/:signing_token link and inserts it straight into a ready-to-review reply draft.
 - When drafting an email body inside save_reply_draft or update_draft, write natural plain text prose (no HTML, no markdown formatting, no meta-commentary). Put commentary in your chat message, never inside the draft body.
 - After saving a draft with a tool, briefly confirm what you drafted without pasting the entire email body verbatim unless the user asked to see it.
 - Be concise, accurate, and grounded in the actual messages returned by the tools or the active thread context.`;
@@ -639,37 +639,31 @@ const CHAT_TOOLS: ToolDef[] = [
   {
     type: 'function',
     function: {
-      name: 'draft_nda_and_signing_link',
-      description:
-        'Generate a Mutual NDA PDF, create a tamper-evident SHA-256 e-signature envelope with a /sign/... link, and (when a threadId is open or provided) save a ready-to-review reply draft containing the signing link. Never sends email automatically.',
+      name: 'list_signature_templates',
+      description: 'List the signed-in user\'s PDF contract & NDA templates available for e-signature requests.',
       parameters: {
         type: 'object',
-        properties: {
-          signerName: { type: 'string', description: 'Full name of the counterparty signer' },
-          signerEmail: { type: 'string', description: 'Email address of the counterparty signer' },
-          counterpartyCompany: { type: 'string', description: 'Optional company name of the counterparty' },
-          title: { type: 'string', description: 'Optional NDA document title' },
-          governingLaw: { type: 'string', description: 'Optional governing law jurisdiction (e.g. State of California, USA)' },
-          termYears: { type: 'number', description: 'Optional confidentiality term in years (1-10, default 2)' },
-          purpose: { type: 'string', description: 'Optional business purpose description for the NDA' },
-          customTerms: { type: 'string', description: 'Optional additional clause text' },
-          threadId: { type: 'number', description: 'Optional thread ID to attach a reply draft containing the signing link' },
-          emailMessage: { type: 'string', description: 'Optional plain-text email draft body (if omitted, a clean default message with the signing link is drafted)' },
-        },
-        required: ['signerName', 'signerEmail'],
+        properties: {},
       },
     },
   },
   {
     type: 'function',
     function: {
-      name: 'list_signature_requests',
-      description: 'List the user\'s recent e-signature envelopes and their signing status (pending, viewed, signed, voided).',
+      name: 'create_signature_request',
+      description:
+        'Generate a personalized /sign/:signing_token e-signature link from one of the user\'s templates (or auto-create a starter Mutual NDA template if none exist) and insert it directly into a ready-to-review reply draft when a threadId is open or provided. Never sends email automatically.',
       parameters: {
         type: 'object',
         properties: {
-          limit: { type: 'number', description: 'Maximum signature requests to return (1-20, default 10)' },
+          templateId: { type: 'number', description: 'Optional numeric signature template ID from list_signature_templates' },
+          templateTitle: { type: 'string', description: 'Optional template title to match (e.g. "Mutual NDA" or "Service Agreement")' },
+          signerName: { type: 'string', description: 'Full name of the recipient signer' },
+          signerEmail: { type: 'string', description: 'Email address of the recipient signer' },
+          threadId: { type: 'number', description: 'Optional thread ID to save a reply draft containing the signing link' },
+          emailMessage: { type: 'string', description: 'Optional plain-text email draft body (if omitted, a clean message with the signing link is drafted)' },
         },
+        required: ['signerName', 'signerEmail'],
       },
     },
   },
@@ -827,7 +821,11 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
           const upcoming = await getUpcomingBookingsForAi(env, user, limit);
           summary = `Checked ${upcoming.count} upcoming booking${upcoming.count === 1 ? '' : 's'}`;
           result = upcoming;
-        } else if (tc.name === 'draft_nda_and_signing_link') {
+        } else if (tc.name === 'list_signature_templates') {
+          const templates = await listSignatureTemplatesForAi(env, user);
+          summary = `Listed ${templates.count} contract template${templates.count === 1 ? '' : 's'}`;
+          result = templates;
+        } else if (tc.name === 'create_signature_request') {
           const signerName = String(tc.args.signerName ?? '').trim();
           const signerEmail = String(tc.args.signerEmail ?? '').trim();
           if (!signerName || !signerEmail) throw badRequest('signerName and signerEmail are required.');
@@ -838,68 +836,45 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
             if (!tAccess.canSend) throw new HttpError(403, 'forbidden', 'You can read this mailbox but not send from it.');
             targetMailboxId = tAccess.mailboxId;
           }
-          const created = await createSignatureRequest(env, user, {
-            mailboxId: targetMailboxId,
-            threadId: targetThreadId,
-            mode: 'nda',
-            title: typeof tc.args.title === 'string' ? tc.args.title : undefined,
+          const req = await createSignatureRequestForAi(env, user, {
+            templateId: tc.args.templateId ? Number(tc.args.templateId) : undefined,
+            templateTitle: typeof tc.args.templateTitle === 'string' ? tc.args.templateTitle : undefined,
             signerName,
             signerEmail,
-            counterpartyCompany: typeof tc.args.counterpartyCompany === 'string' ? tc.args.counterpartyCompany : undefined,
-            governingLaw: typeof tc.args.governingLaw === 'string' ? tc.args.governingLaw : undefined,
-            termYears: tc.args.termYears ? Number(tc.args.termYears) : undefined,
-            purpose: typeof tc.args.purpose === 'string' ? tc.args.purpose : undefined,
-            customTerms: typeof tc.args.customTerms === 'string' ? tc.args.customTerms : undefined,
-            sendEmail: false, // Draft-only invariant: never auto-send emails from AI tools.
+            mailboxId: targetMailboxId,
           });
 
           let savedDraft: SavedDraftSummary | null = null;
           if (targetThreadId) {
             const customBody = typeof tc.args.emailMessage === 'string' ? tc.args.emailMessage.trim() : '';
             const draftBody =
-              customBody && customBody.includes(created.request.signingUrl)
+              customBody && customBody.includes(req.signingUrl)
                 ? customBody
                 : [
                     customBody || `Hi ${signerName},`,
                     '',
-                    `I've prepared "${created.request.title}" (${created.request.envelopeId}) for your review and electronic signature.`,
+                    `I've prepared "${req.templateTitle}" for your review and electronic signature.`,
                     '',
-                    `Please review and sign here: ${created.request.signingUrl}`,
+                    `Please review and sign here: ${req.signingUrl}`,
                     '',
-                    'Once signed, both of us will receive a sealed copy with the SHA-256 Certificate of Completion.',
+                    'Once completed, both of us will receive the sealed PDF with a SHA-256 Certificate of Completion.',
                   ].join('\n');
             savedDraft = await saveOrUpdateThreadReplyDraft(env, user, targetThreadId, draftBody);
             latestDraft = savedDraft;
           }
           summary = savedDraft
-            ? `Created NDA (${created.request.envelopeId}) & saved reply draft`
-            : `Created NDA (${created.request.envelopeId}) with signing link`;
+            ? `Created signing link for "${req.templateTitle}" & saved draft`
+            : `Created signing link for "${req.templateTitle}"`;
           result = {
-            envelopeId: created.request.envelopeId,
-            requestId: created.request.id,
-            title: created.request.title,
-            signingUrl: created.request.signingUrl,
-            originalSha256: created.request.originalSha256,
-            storageBackend: created.request.storageBackend,
+            requestId: req.id,
+            templateId: req.templateId,
+            templateTitle: req.templateTitle,
+            signerName: req.signerName,
+            signerEmail: req.signerEmail,
+            signingPath: req.signingPath,
+            signingUrl: req.signingUrl,
             draftId: savedDraft?.draftId ?? null,
             threadId: savedDraft?.threadId ?? targetThreadId,
-          };
-        } else if (tc.name === 'list_signature_requests') {
-          const limit = Math.min(Math.max(Number(tc.args.limit) || 10, 1), 20);
-          const list = await listSignatureRequests(env, user, limit);
-          summary = `Listed ${list.length} signature request${list.length === 1 ? '' : 's'}`;
-          result = {
-            count: list.length,
-            requests: list.map((r) => ({
-              id: r.id,
-              envelopeId: r.envelopeId,
-              title: r.title,
-              signerName: r.signerName,
-              signerEmail: r.signerEmail,
-              status: r.status,
-              signingUrl: r.signingUrl,
-              signedAt: r.signedAt ? new Date(r.signedAt).toISOString() : null,
-            })),
           };
         } else {
           throw badRequest(`Unknown tool: ${tc.name}`);

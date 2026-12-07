@@ -87,7 +87,7 @@ export function AppShell() {
         <nav className="flex items-center gap-0.5">
           {nav('/mail', 'Mail', Inbox)}
           {nav('/calendar', 'Calendar & Booking', Calendar)}
-          {nav('/esign', 'E-Sign', FileSignature)}
+          {nav('/esign', 'Contracts & E-Sign', FileSignature)}
           {isAdmin && nav('/admin', 'Admin', LayoutGrid)}
         </nav>
         <div className="flex-1" />

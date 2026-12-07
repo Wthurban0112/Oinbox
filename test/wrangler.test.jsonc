@@ -10,6 +10,6 @@
     { "binding": "MIGRATE_DB", "database_name": "migrate-test", "database_id": "local-migrate-test" }
   ],
   "r2_buckets": [
-    { "binding": "DOCS_R2", "bucket_name": "openinbox-docs-test" }
+    { "binding": "DOCS_BUCKET", "bucket_name": "openinbox-documents-test" }
   ]
 }
