@@ -4,6 +4,7 @@ import DOMPurify from 'dompurify';
 import {
   BOOKING_ALLOWED_TAGS,
   BOOKING_DROP_WITH_CONTENT,
+  cleanBookingStyle,
   descriptionHtmlToPlainText,
   isSafeBookingUrl,
   looksLikeHtml,
@@ -18,6 +19,12 @@ export function sanitizeBookingDescriptionClient(raw: string | undefined | null)
   if (typeof window === 'undefined') return inputHtml;
 
   const hook = (node: Element) => {
+    const rawStyle = node.getAttribute('style');
+    if (rawStyle !== null) {
+      const cleanedStyle = cleanBookingStyle(rawStyle);
+      if (cleanedStyle) node.setAttribute('style', cleanedStyle);
+      else node.removeAttribute('style');
+    }
     if (node.tagName === 'A') {
       const href = node.getAttribute('href')?.trim() ?? '';
       if (!href || !isSafeBookingUrl(href)) {
@@ -35,7 +42,7 @@ export function sanitizeBookingDescriptionClient(raw: string | undefined | null)
   try {
     const clean = DOMPurify.sanitize(inputHtml, {
       ALLOWED_TAGS: [...BOOKING_ALLOWED_TAGS],
-      ALLOWED_ATTR: ['href', 'title', 'target', 'rel'],
+      ALLOWED_ATTR: ['href', 'title', 'target', 'rel', 'style'],
       FORBID_TAGS: [...BOOKING_DROP_WITH_CONTENT],
       ALLOW_DATA_ATTR: false,
       ALLOW_ARIA_ATTR: false,

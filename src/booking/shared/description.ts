@@ -18,8 +18,12 @@ export const BOOKING_ALLOWED_TAGS = [
   'code',
   'span',
   'div',
+  'h1',
+  'h2',
   'h3',
   'h4',
+  'h5',
+  'h6',
   'hr',
 ] as const;
 
@@ -49,6 +53,99 @@ export const BOOKING_DROP_WITH_CONTENT = [
   'noframes',
   'plaintext',
 ] as const;
+
+// Strict inline CSS sanitizer for booking descriptions.
+// Allows safe typography & alignment styles (such as font-size:32px) while blocking layout
+// escapes (position, z-index) and active/remote CSS (url(), expression(), javascript:, @import).
+const UNSAFE_STYLE_VALUE = /url\s*\(|image(-set)?\s*\(|element\s*\(|src\s*\(|expression|javascript:|@import|\\|[<>&]/i;
+const SAFE_COLOR = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|[a-z]{3,20})$/i;
+
+export const MIN_BOOKING_FONT_PX = 10;
+export const MAX_BOOKING_FONT_PX = 72;
+
+// Normalizes a CSS font-size value (e.g. "32px", "1.5rem", "150%") within safe bounds, or returns null.
+export function normalizeFontSizeValue(raw: string): string | null {
+  const v = raw.trim().toLowerCase().replace(/\s*!important\s*$/i, '').trim();
+  if (!v || UNSAFE_STYLE_VALUE.test(v)) return null;
+  const m = /^(\d+(?:\.\d+)?)(px|rem|em|pt|%)$/.exec(v);
+  if (!m) return null;
+  const num = Number(m[1]);
+  const unit = m[2];
+  if (!Number.isFinite(num) || num <= 0) return null;
+  if (unit === 'px') {
+    const clamped = Math.min(MAX_BOOKING_FONT_PX, Math.max(MIN_BOOKING_FONT_PX, Math.round(num * 10) / 10));
+    return `${clamped}px`;
+  }
+  if (unit === 'pt') {
+    const px = Math.min(MAX_BOOKING_FONT_PX, Math.max(MIN_BOOKING_FONT_PX, Math.round(num * (4 / 3))));
+    return `${px}px`;
+  }
+  if (unit === 'rem' || unit === 'em') {
+    const clamped = Math.min(4.5, Math.max(0.625, Math.round(num * 100) / 100));
+    return `${clamped}${unit}`;
+  }
+  if (unit === '%') {
+    const clamped = Math.min(350, Math.max(60, Math.round(num)));
+    return `${clamped}%`;
+  }
+  return null;
+}
+
+// Converts a CSS font-size string (e.g. "32px", "2rem", "150%") to an approximate pixel integer for toolbar controls.
+export function parseFontSizePx(raw: string | null | undefined, basePx = 14): number | null {
+  if (!raw) return null;
+  const m = /^(\d+(?:\.\d+)?)(px|rem|em|pt|%)$/i.exec(raw.trim());
+  if (!m) return null;
+  const num = Number(m[1]);
+  const unit = m[2].toLowerCase();
+  if (!Number.isFinite(num) || num <= 0) return null;
+  if (unit === 'px') return Math.round(num);
+  if (unit === 'pt') return Math.round(num * (4 / 3));
+  if (unit === 'rem') return Math.round(num * 16);
+  if (unit === 'em') return Math.round(num * basePx);
+  if (unit === '%') return Math.round((num / 100) * basePx);
+  return null;
+}
+
+export function cleanBookingStyle(style: string): string {
+  if (!style.trim()) return '';
+  const kept: string[] = [];
+  for (const decl of style.split(';')) {
+    const colon = decl.indexOf(':');
+    if (colon <= 0) continue;
+    const prop = decl.slice(0, colon).trim().toLowerCase();
+    const rawVal = decl.slice(colon + 1).trim();
+    if (!rawVal || UNSAFE_STYLE_VALUE.test(rawVal)) continue;
+
+    if (prop === 'font-size') {
+      const normalized = normalizeFontSizeValue(rawVal);
+      if (normalized) kept.push(`font-size:${normalized}`);
+    } else if (prop === 'font-weight') {
+      if (/^(?:normal|bold|bolder|lighter|[1-9]00)$/i.test(rawVal)) {
+        kept.push(`font-weight:${rawVal.toLowerCase()}`);
+      }
+    } else if (prop === 'font-style') {
+      if (/^(?:normal|italic|oblique)$/i.test(rawVal)) {
+        kept.push(`font-style:${rawVal.toLowerCase()}`);
+      }
+    } else if (prop === 'text-align') {
+      if (/^(?:left|center|right|justify)$/i.test(rawVal)) {
+        kept.push(`text-align:${rawVal.toLowerCase()}`);
+      }
+    } else if (prop === 'text-decoration') {
+      if (/^(?:none|underline|line-through)$/i.test(rawVal)) {
+        kept.push(`text-decoration:${rawVal.toLowerCase()}`);
+      }
+    } else if (prop === 'line-height') {
+      if (/^(?:normal|\d+(?:\.\d+)?(?:px|em|rem|%)?)$/i.test(rawVal)) {
+        kept.push(`line-height:${rawVal.toLowerCase()}`);
+      }
+    } else if (prop === 'color' && SAFE_COLOR.test(rawVal)) {
+      kept.push(`color:${rawVal}`);
+    }
+  }
+  return kept.join(';');
+}
 
 // Strip ASCII control chars and spaces before checking URL schemes so obfuscations like
 // "java\nscript:" or "  javascript:" are always rejected.

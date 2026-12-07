@@ -1,12 +1,25 @@
 // Rich Text & Raw HTML editor for Booking Event Type descriptions.
-// Uses TipTap (StarterKit + Placeholder) matching OpenInbox's light/dark theme, with an inline
-// Insert/Edit Hyperlink popover (defaulting to target="_blank" rel="noopener noreferrer") and
-// a Raw HTML "< >" mode toggle.
+// Uses TipTap (StarterKit + Placeholder + FontSize extensions) matching OpenInbox's light/dark theme,
+// with Font Size increment/decrement & preset controls, Heading toggle, an inline Insert/Edit
+// Hyperlink bar (defaulting to target="_blank" rel="noopener noreferrer"), and a Raw HTML "< >" toggle.
 import { useEffect, useRef, useState } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, Extension, Mark, useEditor, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import { Placeholder } from '@tiptap/extension-placeholder';
-import { Bold, Code2, Italic, Link2, List, ListOrdered, Underline, Unlink, X } from 'lucide-react';
+import {
+  AArrowDown,
+  AArrowUp,
+  Bold,
+  Code2,
+  Heading2,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Underline,
+  Unlink,
+  X,
+} from 'lucide-react';
 import { Button } from '../../web/components/ui/button';
 import { Input } from '../../web/components/ui/form';
 import { Tooltip } from '../../web/components/ui/tooltip';
@@ -14,10 +27,110 @@ import { cn } from '../../web/lib/utils';
 import {
   escapeHtmlBasic,
   looksLikeHtml,
+  normalizeFontSizeValue,
   normalizeUserLinkUrl,
+  parseFontSizePx,
   plainTextDescriptionToHtml,
 } from '../shared/description';
 import { sanitizeBookingDescriptionClient } from './descriptionHtml';
+
+const FONT_SIZE_STEPS = [12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48] as const;
+const DEFAULT_BODY_PX = 14;
+const DEFAULT_HEADING_PX: Record<number, number> = { 1: 24, 2: 20, 3: 17, 4: 15 };
+
+// Inline font-size mark (<span style="font-size:20px">...</span>) for highlighted text.
+const InlineFontSize = Mark.create({
+  name: 'fontSize',
+  addAttributes() {
+    return {
+      size: {
+        default: null,
+        parseHTML: (el) => normalizeFontSizeValue((el as HTMLElement).style?.fontSize ?? ''),
+        renderHTML: (attrs) => (attrs.size ? { style: `font-size:${attrs.size}` } : {}),
+      },
+    };
+  },
+  parseHTML() {
+    return [
+      {
+        tag: 'span[style*="font-size"]',
+        getAttrs: (node) => {
+          const size = normalizeFontSizeValue((node as HTMLElement).style?.fontSize ?? '');
+          return size ? { size } : false;
+        },
+      },
+    ];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', HTMLAttributes, 0];
+  },
+});
+
+// Block-level font-size attribute so pasted or edited HTML like <h2 style="font-size:32px">...</h2>
+// and <p style="font-size:18px">...</p> round-trips faithfully between Raw HTML and Visual modes.
+const BlockFontSize = Extension.create({
+  name: 'blockFontSize',
+  addGlobalAttributes() {
+    return [
+      {
+        types: ['heading', 'paragraph'],
+        attributes: {
+          fontSize: {
+            default: null,
+            parseHTML: (el) => normalizeFontSizeValue((el as HTMLElement).style?.fontSize ?? ''),
+            renderHTML: (attrs) => (attrs.fontSize ? { style: `font-size:${attrs.fontSize}` } : {}),
+          },
+        },
+      },
+    ];
+  },
+});
+
+function currentFontSizePx(editor: Editor | null): number {
+  if (!editor) return DEFAULT_BODY_PX;
+  const markSize = editor.getAttributes('fontSize')?.size as string | undefined;
+  const fromMark = parseFontSizePx(markSize);
+  if (fromMark) return fromMark;
+
+  if (editor.isActive('heading')) {
+    const attrs = editor.getAttributes('heading') as { fontSize?: string; level?: number };
+    const fromHeading = parseFontSizePx(attrs.fontSize);
+    if (fromHeading) return fromHeading;
+    return DEFAULT_HEADING_PX[attrs.level ?? 2] ?? 20;
+  }
+
+  const paraAttrs = editor.getAttributes('paragraph') as { fontSize?: string };
+  const fromPara = parseFontSizePx(paraAttrs.fontSize);
+  if (fromPara) return fromPara;
+
+  return DEFAULT_BODY_PX;
+}
+
+function applyFontSizeToEditor(editor: Editor, px: number | null) {
+  const sizeVal = px ? `${px}px` : null;
+  const { empty, $from, $to } = editor.state.selection;
+  const sameBlock = $from.parent === $to.parent;
+  const spansWholeBlock = sameBlock && $from.parentOffset === 0 && $to.parentOffset === $from.parent.content.size;
+  const activeBlockType = editor.isActive('heading') ? 'heading' : editor.isActive('paragraph') ? 'paragraph' : null;
+
+  if ((empty || spansWholeBlock) && activeBlockType) {
+    // Update the entire heading/paragraph cleanly (e.g. <h2 style="font-size:32px">Meeting Agenda</h2>)
+    const chain = editor.chain().focus();
+    if (!empty) {
+      chain.unsetMark('fontSize');
+    } else if (editor.isActive('fontSize')) {
+      chain.extendMarkRange('fontSize').unsetMark('fontSize');
+    }
+    chain.updateAttributes(activeBlockType, { fontSize: sizeVal }).run();
+    return;
+  }
+
+  if (sizeVal) {
+    editor.chain().focus().setMark('fontSize', { size: sizeVal }).run();
+  } else {
+    editor.chain().focus().unsetMark('fontSize').run();
+  }
+}
 
 export interface DescriptionEditorProps {
   value: string;
@@ -52,7 +165,7 @@ export function DescriptionEditor({
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        heading: false,
+        heading: { levels: [1, 2, 3, 4] },
         codeBlock: false,
         link: {
           openOnClick: false,
@@ -64,6 +177,8 @@ export function DescriptionEditor({
           },
         },
       }),
+      InlineFontSize,
+      BlockFontSize,
       Placeholder.configure({ placeholder }),
     ],
     content: initialEditorHtml(value),
@@ -82,6 +197,19 @@ export function DescriptionEditor({
       return () => window.clearTimeout(id);
     }
   }, [linkOpen]);
+
+  const activePx = currentFontSizePx(editor);
+
+  const stepFontSize = (direction: 1 | -1) => {
+    if (!editor || rawMode) return;
+    if (direction === 1) {
+      const next = FONT_SIZE_STEPS.find((s) => s > activePx) ?? Math.min(72, activePx + 4);
+      applyFontSizeToEditor(editor, next);
+    } else {
+      const prev = [...FONT_SIZE_STEPS].reverse().find((s) => s < activePx) ?? Math.max(10, activePx - 2);
+      applyFontSizeToEditor(editor, prev);
+    }
+  };
 
   const openLinkBar = () => {
     if (!editor || rawMode) return;
@@ -121,7 +249,6 @@ export function DescriptionEditor({
     const selectedText = editor.state.doc.textBetween(from, to, ' ');
 
     if (from === to || selectedText !== label) {
-      // Insert or replace the range with the requested text + safe link attributes.
       const anchorHtml = `<a href="${escapeHtmlBasic(normalized)}" target="_blank" rel="noopener noreferrer">${escapeHtmlBasic(label)}</a>`;
       editor.chain().focus().insertContentAt({ from, to }, anchorHtml).run();
     } else {
@@ -148,13 +275,11 @@ export function DescriptionEditor({
 
   const toggleRawMode = () => {
     if (!rawMode) {
-      // Visual -> Raw HTML
       const current = editor ? (editor.isEmpty ? '' : editor.getHTML()) : value;
       setRawHtml(current);
       setLinkOpen(false);
       setRawMode(true);
     } else {
-      // Raw HTML -> Visual (sanitize so preview stays safe & faithful)
       const cleaned = sanitizeBookingDescriptionClient(rawHtml);
       setRawHtml(cleaned);
       onChange(cleaned);
@@ -194,6 +319,8 @@ export function DescriptionEditor({
     </Tooltip>
   );
 
+  const sizeOptions = [...new Set([...FONT_SIZE_STEPS, activePx])].sort((a, b) => a - b);
+
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-surface transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20">
       {/* Compact Formatting Toolbar */}
@@ -201,6 +328,34 @@ export function DescriptionEditor({
         {toolBtn('Bold (Ctrl+B)', Bold, Boolean(editor?.isActive('bold')), () => editor?.chain().focus().toggleBold().run(), rawMode)}
         {toolBtn('Italic (Ctrl+I)', Italic, Boolean(editor?.isActive('italic')), () => editor?.chain().focus().toggleItalic().run(), rawMode)}
         {toolBtn('Underline (Ctrl+U)', Underline, Boolean(editor?.isActive('underline')), () => editor?.chain().focus().toggleUnderline().run(), rawMode)}
+
+        <div className="mx-1 h-4 w-px bg-border" />
+
+        {toolBtn('Heading', Heading2, Boolean(editor?.isActive('heading')), () => editor?.chain().focus().toggleHeading({ level: 2 }).run(), rawMode)}
+
+        {/* Font Size Decrement / Selector / Increment */}
+        {toolBtn('Decrease font size', AArrowDown, false, () => stepFontSize(-1), rawMode || activePx <= 10)}
+        <select
+          aria-label="Font size"
+          disabled={rawMode}
+          value={String(activePx)}
+          onChange={(e) => {
+            if (!editor) return;
+            const next = Number(e.target.value);
+            if (Number.isFinite(next) && next > 0) applyFontSizeToEditor(editor, next);
+          }}
+          className={cn(
+            'h-7 rounded-md border border-transparent bg-transparent px-1 font-mono text-[11.5px] font-medium text-fg outline-none transition-colors hover:border-border hover:bg-surface-3/70',
+            rawMode && 'cursor-not-allowed opacity-40',
+          )}
+        >
+          {sizeOptions.map((px) => (
+            <option key={px} value={px} className="bg-surface text-fg">
+              {px}px
+            </option>
+          ))}
+        </select>
+        {toolBtn('Increase font size', AArrowUp, false, () => stepFontSize(1), rawMode || activePx >= 72)}
 
         <div className="mx-1 h-4 w-px bg-border" />
 
@@ -295,7 +450,7 @@ export function DescriptionEditor({
           rows={6}
           spellCheck={false}
           aria-label="Raw HTML description"
-          placeholder="<p>Quick intro call. Review our <a href=&quot;https://example.com/prep&quot; target=&quot;_blank&quot; rel=&quot;noopener noreferrer&quot;>Prep Guide</a> before we meet.</p>"
+          placeholder='<h2 style="font-size:32px">Meeting Agenda</h2>&#10;<p>Review our <a href="https://example.com/prep" target="_blank" rel="noopener noreferrer">Prep Guide</a> before we meet.</p>'
           className="block w-full resize-y bg-surface p-3 font-mono text-xs leading-relaxed text-fg placeholder:text-faint outline-none"
         />
       ) : (

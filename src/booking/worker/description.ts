@@ -3,6 +3,7 @@
 import {
   BOOKING_ALLOWED_TAGS,
   BOOKING_DROP_WITH_CONTENT,
+  cleanBookingStyle,
   descriptionHtmlToPlainText,
   isSafeBookingUrl,
   looksLikeHtml,
@@ -13,6 +14,12 @@ const ALLOWED_TAGS = new Set<string>(BOOKING_ALLOWED_TAGS);
 const DROP_TAGS = new Set<string>(BOOKING_DROP_WITH_CONTENT);
 
 export const MAX_BOOKING_DESCRIPTION_LENGTH = 8000;
+
+function mergeEmailStyle(baseStyle: string, userStyle: string): string {
+  if (!baseStyle) return userStyle;
+  if (!userStyle) return baseStyle;
+  return `${baseStyle.replace(/;$/, '')};${userStyle}`;
+}
 
 async function rewriteSafeHtml(html: string, opts?: { emailStyles?: boolean }): Promise<string> {
   const emailStyles = Boolean(opts?.emailStyles);
@@ -37,6 +44,8 @@ async function rewriteSafeHtml(html: string, opts?: { emailStyles?: boolean }): 
           el.removeAttribute(name);
         }
 
+        const userStyle = cleanBookingStyle(first.get('style') ?? '');
+
         if (tag === 'a') {
           const href = first.get('href')?.trim() ?? '';
           if (!href || !isSafeBookingUrl(href)) {
@@ -48,22 +57,32 @@ async function rewriteSafeHtml(html: string, opts?: { emailStyles?: boolean }): 
           if (title) el.setAttribute('title', title.slice(0, 200));
           el.setAttribute('target', '_blank');
           el.setAttribute('rel', 'noopener noreferrer');
-          if (emailStyles) {
-            el.setAttribute('style', 'color:#4f46e5;text-decoration:underline;font-weight:500;');
-          }
+          const style = emailStyles
+            ? mergeEmailStyle('color:#4f46e5;text-decoration:underline;font-weight:500;', userStyle)
+            : userStyle;
+          if (style) el.setAttribute('style', style);
           return;
         }
 
+        let baseEmailStyle = '';
         if (emailStyles) {
-          if (tag === 'p') el.setAttribute('style', 'margin:0 0 8px 0;');
-          else if (tag === 'ul' || tag === 'ol') el.setAttribute('style', 'margin:4px 0 8px 0;padding-left:20px;');
-          else if (tag === 'li') el.setAttribute('style', 'margin:2px 0;');
+          if (tag === 'p') baseEmailStyle = 'margin:0 0 8px 0;';
+          else if (tag === 'h1') baseEmailStyle = 'margin:0 0 8px 0;font-weight:600;line-height:1.25;font-size:24px;';
+          else if (tag === 'h2') baseEmailStyle = 'margin:0 0 8px 0;font-weight:600;line-height:1.25;font-size:20px;';
+          else if (tag === 'h3') baseEmailStyle = 'margin:0 0 6px 0;font-weight:600;line-height:1.3;font-size:17px;';
+          else if (tag === 'h4' || tag === 'h5' || tag === 'h6') {
+            baseEmailStyle = 'margin:0 0 6px 0;font-weight:600;line-height:1.3;font-size:15px;';
+          } else if (tag === 'ul' || tag === 'ol') baseEmailStyle = 'margin:4px 0 8px 0;padding-left:20px;';
+          else if (tag === 'li') baseEmailStyle = 'margin:2px 0;';
           else if (tag === 'blockquote') {
-            el.setAttribute('style', 'margin:6px 0;padding-left:10px;border-left:3px solid #d1d5db;color:#4b5563;');
+            baseEmailStyle = 'margin:6px 0;padding-left:10px;border-left:3px solid #d1d5db;color:#4b5563;';
           } else if (tag === 'code') {
-            el.setAttribute('style', 'font-family:monospace;background:#f3f4f6;padding:1px 4px;border-radius:3px;font-size:13px;');
+            baseEmailStyle = 'font-family:monospace;background:#f3f4f6;padding:1px 4px;border-radius:3px;font-size:13px;';
           }
         }
+
+        const finalStyle = emailStyles ? mergeEmailStyle(baseEmailStyle, userStyle) : userStyle;
+        if (finalStyle) el.setAttribute('style', finalStyle);
       },
     })
     .onDocument({
