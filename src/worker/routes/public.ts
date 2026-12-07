@@ -1,17 +1,12 @@
-// Unauthenticated public API endpoints for Scheduling (/book/:slug) and E-Signatures (/sign/:token).
+// Unauthenticated public API endpoints:
+//   - /api/public/book/*  (modular booking router from src/booking/worker/routes.ts)
+//   - /api/public/sign/*  (e-signature viewing & signing endpoints)
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppBindings } from '../types';
 import { clientIp } from '../auth/middleware';
-import { badRequest } from '../lib/errors';
 import { body as parseBody } from '../lib/validate';
-import {
-  cancelBookingByToken,
-  createPublicBooking,
-  getBookingIcsByToken,
-  getPublicAvailableSlots,
-  getPublicBookingType,
-} from '../services/scheduling';
+import { publicBookingRoutes } from '../../booking/worker/routes';
 import {
   completePublicSignature,
   getPublicSigningEnvelope,
@@ -20,50 +15,8 @@ import {
 
 export const publicRoutes = new Hono<AppBindings>();
 
-// ── Public Scheduling (/api/public/book/*) ───────────────────────────────────────────────────
-
-publicRoutes.get('/book/ics/:token', async (c) => {
-  const { filename, ics } = await getBookingIcsByToken(c.env, c.req.param('token'));
-  return new Response(ics, {
-    headers: {
-      'Content-Type': 'text/calendar; charset=utf-8',
-      'Content-Disposition': `attachment; filename="${filename}"`,
-      'Cache-Control': 'no-store',
-    },
-  });
-});
-
-publicRoutes.post('/book/cancel/:token', async (c) => {
-  const body = await c.req.json().catch(() => ({})) as { reason?: string };
-  await cancelBookingByToken(c.env, c.req.param('token'), typeof body?.reason === 'string' ? body.reason : undefined);
-  return c.json({ ok: true });
-});
-
-publicRoutes.get('/book/:slug', async (c) => {
-  return c.json(await getPublicBookingType(c.env, c.req.param('slug')));
-});
-
-publicRoutes.get('/book/:slug/slots', async (c) => {
-  const from = c.req.query('from') ?? '';
-  const to = c.req.query('to') ?? '';
-  if (!from || !to) throw badRequest('Query parameters "from" and "to" (YYYY-MM-DD) are required.');
-  const slots = await getPublicAvailableSlots(c.env, c.req.param('slug'), from, to);
-  return c.json({ slots });
-});
-
-const createBookingSchema = z.object({
-  startIso: z.string().min(10).max(64),
-  guestName: z.string().trim().min(1).max(120),
-  guestEmail: z.string().trim().email().max(254),
-  guestTimezone: z.string().trim().max(80).optional(),
-  notes: z.string().max(2000).optional(),
-});
-
-publicRoutes.post('/book/:slug', async (c) => {
-  const body = await parseBody(c, createBookingSchema);
-  const booking = await createPublicBooking(c.env, c.req.param('slug'), body);
-  return c.json(booking, 201);
-});
+// Mount modular public booking endpoints (/api/public/book/*)
+publicRoutes.route('/', publicBookingRoutes);
 
 // ── Public E-Signature (/api/public/sign/*) ──────────────────────────────────────────────────
 

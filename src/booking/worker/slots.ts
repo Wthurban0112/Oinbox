@@ -1,0 +1,166 @@
+// Pure TypeScript timezone-aware slot computation using V8 Intl.DateTimeFormat (DST-safe).
+import { badRequest } from '../../worker/lib/errors';
+import type { AvailabilityDay, AvailableSlot } from '../shared/types';
+
+export function isValidTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function parseHhMm(value: string): number {
+  const m = /^(\d{2}):(\d{2})$/.exec(value.trim());
+  if (!m) throw badRequest(`Time "${value}" must be in HH:MM format.`);
+  const hours = Number(m[1]);
+  const minutes = Number(m[2]);
+  if (hours === 24 && minutes === 0) return 1440;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) throw badRequest(`Invalid time "${value}".`);
+  return hours * 60 + minutes;
+}
+
+function tzParts(epochMs: number, timeZone: string) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+  const map: Record<string, string> = {};
+  for (const p of fmt.formatToParts(new Date(epochMs))) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  return {
+    year: Number(map.year),
+    month: Number(map.month),
+    day: Number(map.day),
+    hour: Number(map.hour === '24' ? '0' : map.hour),
+    minute: Number(map.minute),
+    second: Number(map.second),
+  };
+}
+
+// Converts a wall-clock YYYY-MM-DD + minutes-from-midnight in `timeZone` into UTC epoch ms.
+export function zonedMinutesToUtc(dateStr: string, minutes: number, timeZone: string): number {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+  if (!match) throw badRequest('Date must be in YYYY-MM-DD format.');
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Math.floor(minutes / 60);
+  const minute = minutes % 60;
+
+  let guess = Date.UTC(year, month - 1, day, hour, minute, 0);
+  for (let i = 0; i < 2; i++) {
+    const actual = tzParts(guess, timeZone);
+    const actualAsUtc = Date.UTC(actual.year, actual.month - 1, actual.day, actual.hour, actual.minute, actual.second);
+    const desiredAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+    const diff = desiredAsUtc - actualAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+export function formatDateInTz(epochMs: number, timeZone: string): string {
+  const p = tzParts(epochMs, timeZone);
+  return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
+}
+
+export function addDays(dateStr: string, delta: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function dayOfWeekForDate(dateStr: string): number {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+export function formatFriendlyRange(startTimeUtc: number, endTimeUtc: number, timeZone: string): string {
+  const tz = isValidTimezone(timeZone) ? timeZone : 'UTC';
+  const dateFmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const timeFmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  return `${dateFmt.format(new Date(startTimeUtc))}, ${timeFmt.format(new Date(startTimeUtc))} - ${timeFmt.format(new Date(endTimeUtc))}`;
+}
+
+export function computeSlotsFromAvailability(params: {
+  timezone: string;
+  days: AvailabilityDay[];
+  durationMinutes: number;
+  busyIntervals: Array<{ start: number; end: number }>;
+  fromDate: string;
+  toDate: string;
+  nowMs?: number;
+  minNoticeMinutes?: number;
+  maxDaysAhead?: number;
+}): AvailableSlot[] {
+  const { timezone, days, durationMinutes, busyIntervals, fromDate, toDate } = params;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fromDate) || !/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+    throw badRequest('from and to dates must be YYYY-MM-DD.');
+  }
+
+  const nowMs = params.nowMs ?? Date.now();
+  const minNoticeMs = (params.minNoticeMinutes ?? 15) * 60_000;
+  const maxDaysAhead = params.maxDaysAhead ?? 60;
+  const tz = isValidTimezone(timezone) ? timezone : 'UTC';
+  const todayInTz = formatDateInTz(nowMs, tz);
+  const maxDate = addDays(todayInTz, maxDaysAhead);
+
+  const clampedFrom = fromDate < todayInTz ? todayInTz : fromDate;
+  const clampedTo = toDate > maxDate ? maxDate : toDate;
+  if (clampedFrom > clampedTo) return [];
+
+  const maxSpanEnd = addDays(clampedFrom, 31);
+  const finalTo = clampedTo > maxSpanEnd ? maxSpanEnd : clampedTo;
+
+  const dayMap = new Map(days.map((d) => [d.dayOfWeek, d]));
+  const earliestAllowed = nowMs + minNoticeMs;
+  const durationMs = durationMinutes * 60_000;
+  const stepMin = durationMinutes < 30 ? durationMinutes : 30;
+
+  const slots: AvailableSlot[] = [];
+  let cursor = clampedFrom;
+  while (cursor <= finalTo) {
+    const dow = dayOfWeekForDate(cursor);
+    const rule = dayMap.get(dow);
+    if (rule && rule.isEnabled) {
+      const startMin = parseHhMm(rule.startTime);
+      const endMin = parseHhMm(rule.endTime);
+      for (let m = startMin; m + durationMinutes <= endMin; m += stepMin) {
+        const startTimeUtc = zonedMinutesToUtc(cursor, m, tz);
+        const endTimeUtc = startTimeUtc + durationMs;
+        if (startTimeUtc < earliestAllowed) continue;
+        const overlaps = busyIntervals.some((b) => startTimeUtc < b.end && endTimeUtc > b.start);
+        if (overlaps) continue;
+        slots.push({
+          startTimeUtc,
+          endTimeUtc,
+          startIso: new Date(startTimeUtc).toISOString(),
+          endIso: new Date(endTimeUtc).toISOString(),
+          date: cursor,
+        });
+      }
+    }
+    cursor = addDays(cursor, 1);
+  }
+  return slots;
+}

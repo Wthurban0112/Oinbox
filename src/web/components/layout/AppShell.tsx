@@ -86,7 +86,7 @@ export function AppShell() {
         </NavLink>
         <nav className="flex items-center gap-0.5">
           {nav('/mail', 'Mail', Inbox)}
-          {nav('/scheduling', 'Scheduling', Calendar)}
+          {nav('/calendar', 'Calendar & Booking', Calendar)}
           {nav('/esign', 'E-Sign', FileSignature)}
           {isAdmin && nav('/admin', 'Admin', LayoutGrid)}
         </nav>

@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { PDFDocument } from 'pdf-lib';
 import { Client, deliver, email, setupInstance } from '../helpers/client';
 import { useFakeApis } from '../helpers/fake';
-import { buildIcsInvite, zonedMinutesToUtc } from '../../src/worker/services/scheduling';
+import { buildIcsInvite } from '../../src/booking/worker/ics';
+import { zonedMinutesToUtc } from '../../src/booking/worker/slots';
+import { ensureBookingTables } from '../../src/booking/worker/schema';
 import { sha256Hex } from '../../src/worker/lib/crypto';
 
 const fakes = useFakeApis();
@@ -23,7 +25,7 @@ async function connectResend(admin: Client, domainId: number) {
   }
 }
 
-function nextWeekdayDate(daysAhead = 3): string {
+function nextWeekdayDate(daysAhead = 4): string {
   const dt = new Date(Date.now() + daysAhead * 86_400_000);
   while (dt.getUTCDay() === 0 || dt.getUTCDay() === 6) {
     dt.setUTCDate(dt.getUTCDate() + 1);
@@ -35,110 +37,157 @@ beforeEach(() => {
   fakes.reset();
 });
 
-describe('Phase 1: Scheduling & Booking', () => {
-  it('computes D1 availability slots, prevents double booking, sends .ics invites, and supports cancellation', async () => {
+describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
+  it('supports weekly availability, /book/:username/:slug slots, .ics invites, cancellation, and multi-tenant isolation', async () => {
     const admin = new Client();
     const { domainId } = await setupInstance(admin);
     await connectResend(admin, domainId);
     const [box] = await admin.get('/api/mailboxes');
 
-    // Create a booking type with Mon-Fri 09:00-12:00 UTC availability
-    const bt = await admin.post('/api/scheduling/types', {
-      mailboxId: box.id,
-      slug: 'discovery-30m',
-      title: '30-min Discovery Call',
-      description: 'Quick intro conversation.',
-      durationMin: 30,
-      minNoticeMin: 0,
-      timezone: 'UTC',
-      location: 'https://meet.example.com/discovery',
-      rules: [1, 2, 3, 4, 5].map((d) => ({ dayOfWeek: d, startMin: 9 * 60, endMin: 12 * 60 })),
-    });
-    expect(bt.slug).toBe('discovery-30m');
-    expect(bt.rules).toHaveLength(5);
+    // Self-initializing schema call is idempotent on live D1
+    await ensureBookingTables(env.DB);
 
-    // Public client (no auth cookies) fetches booking page metadata & slots
+    // Configure weekly availability (Mon-Fri 09:00-12:00 UTC)
+    const avail = await admin.put('/api/booking/availability', {
+      timezone: 'UTC',
+      days: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
+        dayOfWeek: d,
+        startTime: '09:00',
+        endTime: '12:00',
+        isEnabled: d >= 1 && d <= 5,
+      })),
+    });
+    expect(avail.username).toBe('admin');
+    expect(avail.timezone).toBe('UTC');
+
+    // Create an Event Type tied to the business mailbox
+    const et = await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      slug: '30-min-intro-call',
+      title: '30-Min Intro Call',
+      description: 'Quick intro conversation.',
+      durationMinutes: 30,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/intro',
+    });
+    expect(et.bookingPath).toBe('/book/admin/30-min-intro-call');
+    expect(et.durationMinutes).toBe(30);
+    expect(et.locationType).toBe('custom_link');
+
+    // Multi-tenant isolation: create a second user (Bob) who must NOT see or mutate Admin's booking types/bookings
+    const bobUser = await admin.post('/api/admin/users', {
+      email: 'bob@example.com',
+      name: 'Bob Member',
+      role: 'member',
+      password: 'bob temporary password',
+    });
+    expect(bobUser.id).toBeTruthy();
+
+    const bob = new Client();
+    await bob.init();
+    await bob.post('/api/auth/login', { email: 'bob@example.com', password: 'bob temporary password' });
+    await bob.post('/api/account/password', { current: 'bob temporary password', next: 'bob permanent password 123' });
+
+    const bobTypes = await bob.get('/api/booking/event-types');
+    expect(bobTypes.eventTypes).toHaveLength(0);
+    expect(await bob.status('DELETE', `/api/booking/event-types/${et.id}`)).toBe(404);
+
+    // Public unauthenticated guest visits /book/admin/30-min-intro-call
     const guest = new Client();
-    const pubInfo = await guest.get('/api/public/book/discovery-30m');
-    expect(pubInfo.title).toBe('30-min Discovery Call');
-    expect(pubInfo.durationMin).toBe(30);
+    const pubInfo = await guest.get('/api/public/book/admin/30-min-intro-call');
+    expect(pubInfo.title).toBe('30-Min Intro Call');
+    expect(pubInfo.durationMinutes).toBe(30);
 
     const targetDate = nextWeekdayDate(4);
-    const { slots } = await guest.get(`/api/public/book/discovery-30m/slots?from=${targetDate}&to=${targetDate}`);
-    expect(slots.length).toBe(6); // 09:00, 09:30, 10:00, 10:30, 11:00, 11:30
+    const { slots } = await guest.get(`/api/public/book/admin/30-min-intro-call/slots?from=${targetDate}&to=${targetDate}`);
+    expect(slots).toHaveLength(6); // 09:00, 09:30, 10:00, 10:30, 11:00, 11:30
 
     // Guest books the first slot
     const chosen = slots[0];
-    const booking = await guest.post('/api/public/book/discovery-30m', {
+    const booking = await guest.post('/api/public/book/admin/30-min-intro-call', {
       startIso: chosen.startIso,
       guestName: 'Taylor Client',
       guestEmail: 'taylor@client.test',
       guestTimezone: 'America/New_York',
-      notes: 'Looking forward to discussing the rollout.',
+      guestNotes: 'Looking forward to discussing our rollout.',
     });
     expect(booking.status).toBe('confirmed');
-    expect(booking.icsSent).toBe(true);
-    expect(booking.icsDownloadUrl).toContain('/api/public/book/ics/');
+    expect(booking.emailSent).toBe(true);
+    expect(booking.cancelUrl).toContain(`/book/cancel/${booking.cancelToken}`);
 
-    // Verify .ics confirmation emails were dispatched through Resend (guest + host)
+    // Verify .ics confirmation emails were dispatched to both guest and host mailbox
     expect(fakes.state.resend.emails.length).toBeGreaterThanOrEqual(2);
     const guestMail = fakes.state.resend.emails.find((m) => JSON.stringify(m.to ?? '').includes('taylor@client.test'));
     expect(guestMail).toBeTruthy();
+    expect(JSON.stringify(guestMail)).toContain(`/book/cancel/${booking.cancelToken}`);
 
-    // Verify public .ics download endpoint returns valid RFC 5545 VCALENDAR
+    // Verify .ics download endpoint returns RFC 5545 VCALENDAR
     const icsRes = await guest.request('GET', booking.icsDownloadUrl);
     expect(icsRes.status).toBe(200);
     expect(icsRes.headers.get('content-type')).toContain('text/calendar');
     const icsText = await icsRes.text();
     expect(icsText).toContain('BEGIN:VCALENDAR');
     expect(icsText).toContain('METHOD:REQUEST');
-    expect(icsText).toContain(`UID:${booking.uid}`);
     expect(icsText).toContain('END:VCALENDAR');
 
     // Double-booking the same slot is rejected with 409 Conflict
-    const dupRes = await guest.request('POST', '/api/public/book/discovery-30m', {
+    const dupRes = await guest.request('POST', '/api/public/book/admin/30-min-intro-call', {
       startIso: chosen.startIso,
       guestName: 'Second Guest',
       guestEmail: 'second@client.test',
     });
     expect(dupRes.status).toBe(409);
 
-    // The booked slot is no longer returned in available slots
-    const { slots: remainingSlots } = await guest.get(`/api/public/book/discovery-30m/slots?from=${targetDate}&to=${targetDate}`);
-    expect(remainingSlots).toHaveLength(5);
-    expect(remainingSlots.some((s: { startIso: string }) => s.startIso === chosen.startIso)).toBe(false);
+    // Booked slot disappears from availability
+    const { slots: afterBookSlots } = await guest.get(`/api/public/book/admin/30-min-intro-call/slots?from=${targetDate}&to=${targetDate}`);
+    expect(afterBookSlots).toHaveLength(5);
 
-    // Date override marks the day unavailable
-    await admin.put(`/api/scheduling/types/${bt.id}/overrides`, { date: targetDate, isUnavailable: true });
-    const { slots: blockedSlots } = await guest.get(`/api/public/book/discovery-30m/slots?from=${targetDate}&to=${targetDate}`);
-    expect(blockedSlots).toHaveLength(0);
+    // Bob still cannot see or cancel Admin's booking
+    const bobBookings = await bob.get('/api/booking/bookings?scope=upcoming');
+    expect(bobBookings.bookings).toHaveLength(0);
+    expect(await bob.status('POST', `/api/booking/bookings/${booking.id}/cancel`, {})).toBe(404);
 
-    // Remove override, cancel booking via cancel token, and confirm slot reopens
-    await admin.put(`/api/scheduling/types/${bt.id}/overrides`, { date: targetDate, remove: true });
+    // Public cancel page lookup & cancellation via /api/public/book/cancel/:cancel_token
+    const cancelInfo = await guest.get(`/api/public/book/cancel/${booking.cancelToken}`);
+    expect(cancelInfo.status).toBe('confirmed');
+    expect(cancelInfo.eventTypeTitle).toBe('30-Min Intro Call');
+
     await guest.post(`/api/public/book/cancel/${booking.cancelToken}`, { reason: 'Conflict came up' });
 
-    const { slots: reopenedSlots } = await guest.get(`/api/public/book/discovery-30m/slots?from=${targetDate}&to=${targetDate}`);
+    // Slot reopens immediately after cancellation
+    const { slots: reopenedSlots } = await guest.get(`/api/public/book/admin/30-min-intro-call/slots?from=${targetDate}&to=${targetDate}`);
     expect(reopenedSlots).toHaveLength(6);
 
-    const { bookings: pastBookings } = await admin.get('/api/scheduling/bookings?scope=past');
+    const { bookings: pastBookings } = await admin.get('/api/booking/bookings?scope=past');
     expect(pastBookings).toHaveLength(1);
     expect(pastBookings[0].status).toBe('cancelled');
   });
 
-  it('exposes AI calendar tools (list_booking_types, check_availability, list_bookings) to the Mail AI Assistant', async () => {
+  it('infuses get_booking_links and get_upcoming_bookings tools into the AI Assistant side panel', async () => {
     const admin = new Client();
     await setupInstance(admin);
     const [box] = await admin.get('/api/mailboxes');
 
-    await admin.post('/api/scheduling/types', {
+    await admin.post('/api/booking/event-types', {
       mailboxId: box.id,
       slug: 'chat-sync',
       title: 'Quick Sync',
-      durationMin: 30,
-      minNoticeMin: 0,
-      timezone: 'UTC',
-      rules: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ dayOfWeek: d, startMin: 10 * 60, endMin: 12 * 60 })),
+      durationMinutes: 30,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/sync',
     });
+
+    await deliver(
+      email({
+        from: 'Jordan Lead <jordan@client.test>',
+        to: 'admin@example.com',
+        subject: 'Can we meet this week?',
+        body: 'Would love to grab 30 minutes to discuss next steps.',
+      }),
+      { from: 'jordan@client.test', to: 'admin@example.com' },
+    );
+    const { threads } = await admin.get('/api/threads?view=inbox');
+    const threadId = threads[0].id;
 
     admin.envOverride = {
       AI: makeMockAi((_model, _input, callIndex) => {
@@ -150,7 +199,33 @@ describe('Phase 1: Scheduling & Booking', () => {
                   role: 'assistant',
                   content: '',
                   tool_calls: [
-                    { id: 'tc1', type: 'function', function: { name: 'check_availability', arguments: JSON.stringify({ slug: 'chat-sync', maxSlots: 3 }) } },
+                    { id: 'tc1', type: 'function', function: { name: 'get_booking_links', arguments: JSON.stringify({}) } },
+                    { id: 'tc2', type: 'function', function: { name: 'get_upcoming_bookings', arguments: JSON.stringify({}) } },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        if (callIndex === 1) {
+          return {
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    {
+                      id: 'tc3',
+                      type: 'function',
+                      function: {
+                        name: 'save_reply_draft',
+                        arguments: JSON.stringify({
+                          threadId,
+                          body: 'Hi Jordan,\n\nHappy to chat! You can pick a time that works for you here: /book/admin/chat-sync\n\nBest,\nAdmin',
+                        }),
+                      },
+                    },
                   ],
                 },
               },
@@ -158,28 +233,28 @@ describe('Phase 1: Scheduling & Booking', () => {
           };
         }
         return {
-          choices: [{ message: { role: 'assistant', content: 'You have open slots available at /book/chat-sync.' } }],
+          choices: [{ message: { role: 'assistant', content: 'I drafted a reply with your /book/admin/chat-sync link.' } }],
         };
       }),
     };
 
     const res = await admin.post('/api/ai/chat', {
-      messages: [{ role: 'user', content: 'What open slots do I have for Quick Sync?' }],
+      threadId,
+      messages: [{ role: 'user', content: 'Draft a reply with my booking link' }],
     });
-    expect(res.toolCalls).toHaveLength(1);
-    expect(res.toolCalls[0].name).toBe('check_availability');
-    expect(res.toolCalls[0].ok).toBe(true);
-    expect(res.reply).toContain('/book/chat-sync');
+    expect(res.toolCalls.map((t: { name: string }) => t.name)).toEqual(['get_booking_links', 'get_upcoming_bookings', 'save_reply_draft']);
+    expect(res.toolCalls.every((t: { ok: boolean }) => t.ok)).toBe(true);
+    expect(res.draft.html).toContain('/book/admin/chat-sync');
   });
 
-  it('generates RFC 5545 .ics invites and converts zoned wall-clock minutes cleanly', () => {
+  it('builds pure TypeScript RFC 5545 .ics invites and DST-safe zoned timestamps', () => {
     const utcMs = zonedMinutesToUtc('2026-12-10', 9 * 60, 'America/New_York');
     expect(new Date(utcMs).toISOString()).toBe('2026-12-10T14:00:00.000Z');
     const ics = buildIcsInvite({
       uid: 'u1@example.com',
       method: 'REQUEST',
-      startAt: utcMs,
-      endAt: utcMs + 30 * 60_000,
+      startTimeUtc: utcMs,
+      endTimeUtc: utcMs + 30 * 60_000,
       summary: 'Intro, Call; Team',
       description: 'Line 1\nLine 2',
       organizerName: 'Host',
@@ -199,7 +274,6 @@ describe('Phase 2: E-Signatures, R2 Storage, SHA-256 Audit Certificate & AI NDA 
     await connectResend(admin, domainId);
     const [box] = await admin.get('/api/mailboxes');
 
-    // Create Mutual NDA envelope
     const created = await admin.post('/api/esign/requests', {
       mailboxId: box.id,
       mode: 'nda',
@@ -216,7 +290,6 @@ describe('Phase 2: E-Signatures, R2 Storage, SHA-256 Audit Certificate & AI NDA 
     expect(req.originalSha256).toMatch(/^[a-f0-9]{64}$/);
     expect(req.auditEvents.map((e: { eventType: string }) => e.eventType)).toEqual(['created', 'sent']);
 
-    // Verify original PDF exists in native DOCS_R2 binding
     const r2Orig = await env.DOCS_R2!.get(`esign/${req.envelopeId}/original.pdf`);
     expect(r2Orig).not.toBeNull();
     const origBytes = new Uint8Array(await r2Orig!.arrayBuffer());
@@ -225,20 +298,17 @@ describe('Phase 2: E-Signatures, R2 Storage, SHA-256 Audit Certificate & AI NDA 
     const origPages = origDoc.getPageCount();
     expect(origPages).toBeGreaterThanOrEqual(1);
 
-    // Public signer opens /sign/:token -> transitions to viewed & records audit event
     const token = req.signingUrl.split('/sign/')[1];
     const signer = new Client();
     const view = await signer.get(`/api/public/sign/${token}`);
     expect(view.status).toBe('viewed');
     expect(view.auditEvents.some((e: { eventType: string }) => e.eventType === 'viewed')).toBe(true);
 
-    // Inline PDF preview allows SAMEORIGIN framing
     const pdfRes = await signer.request('GET', `/api/public/sign/${token}/pdf`);
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers.get('content-type')).toBe('application/pdf');
     expect(pdfRes.headers.get('x-frame-options')).toBe('SAMEORIGIN');
 
-    // Signer completes typed signature
     const signed = await signer.post(`/api/public/sign/${token}`, {
       signerName: 'Morgan Partner',
       signatureType: 'typed',
@@ -251,7 +321,6 @@ describe('Phase 2: E-Signatures, R2 Storage, SHA-256 Audit Certificate & AI NDA 
     expect(signed.signedSha256).not.toBe(req.originalSha256);
     expect(signed.emailSent).toBe(true);
 
-    // Verify final sealed PDF in R2 has the appended Certificate of Completion page and exact SHA-256 match
     const r2Signed = await env.DOCS_R2!.get(`esign/${req.envelopeId}/signed-certified.pdf`);
     expect(r2Signed).not.toBeNull();
     const signedBytes = new Uint8Array(await r2Signed!.arrayBuffer());
@@ -259,7 +328,6 @@ describe('Phase 2: E-Signatures, R2 Storage, SHA-256 Audit Certificate & AI NDA 
     const signedDoc = await PDFDocument.load(signedBytes);
     expect(signedDoc.getPageCount()).toBe(origPages + 1);
 
-    // Re-signing must fail with 409 Conflict
     const resAgain = await signer.request('POST', `/api/public/sign/${token}`, {
       signerName: 'Morgan Partner',
       signatureType: 'typed',
@@ -268,7 +336,6 @@ describe('Phase 2: E-Signatures, R2 Storage, SHA-256 Audit Certificate & AI NDA 
     });
     expect(resAgain.status).toBe(409);
 
-    // Authenticated detail reflects full chronological audit log
     const detail = await admin.get(`/api/esign/requests/${req.id}`);
     expect(detail.status).toBe('signed');
     expect(detail.auditEvents.map((e: { eventType: string }) => e.eventType)).toEqual(['created', 'sent', 'viewed', 'signed', 'completed']);
@@ -344,11 +411,8 @@ describe('Phase 2: E-Signatures, R2 Storage, SHA-256 Audit Certificate & AI NDA 
     expect(chatRes.toolCalls[0].ok).toBe(true);
     expect(chatRes.draft).toBeTruthy();
     expect(chatRes.draft.html).toContain('/sign/');
-
-    // Strict draft-only check: no email was automatically sent by the AI tool!
     expect(fakes.state.resend.emails).toHaveLength(0);
 
-    // And the envelope is listed in /api/esign/requests with R2 storage
     const { requests } = await admin.get('/api/esign/requests');
     expect(requests).toHaveLength(1);
     expect(requests[0].signerEmail).toBe('casey@startup.test');

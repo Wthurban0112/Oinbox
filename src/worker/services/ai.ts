@@ -32,7 +32,7 @@ import {
   type AiToolDef,
   type NormalizedToolCall,
 } from './ai-providers';
-import { checkHostAvailabilityForAi, listBookingTypes, listHostBookings } from './scheduling';
+import { getBookingLinksForAi, getUpcomingBookingsForAi } from '../../booking/worker/service';
 import { createSignatureRequest, listSignatureRequests } from './esign';
 
 export { DEFAULT_AI_MODEL, activeAiStatus };
@@ -131,7 +131,7 @@ const ASSISTANT_SYSTEM_PROMPT = `You are the OpenInbox AI Email Assistant. You h
 Rules:
 - You can ONLY access the signed-in user's permitted mailboxes, scheduling types, and signature requests via the provided tools.
 - You are DRAFT-ONLY: you can save or refine reply drafts using save_reply_draft, update_draft, or draft_nda_and_signing_link, and NEVER send emails automatically. The user always reviews and sends drafts from the composer.
-- For scheduling questions or meeting requests, use list_booking_types, check_availability, and list_bookings to cite real open slots and include the user's live /book/... booking link.
+- For scheduling questions or meeting requests, use get_booking_links and get_upcoming_bookings to inspect open availability/bookings and insert the user's live /book/:username/:slug booking link directly into reply drafts.
 - When asked to prepare or send an NDA / signing link for a contact or email thread, use draft_nda_and_signing_link. It generates a Mutual NDA PDF, creates a cryptographic signing envelope, and saves a ready-to-review reply draft containing the signing link.
 - When drafting an email body inside save_reply_draft or update_draft, write natural plain text prose (no HTML, no markdown formatting, no meta-commentary). Put commentary in your chat message, never inside the draft body.
 - After saving a draft with a tool, briefly confirm what you drafted without pasting the entire email body verbatim unless the user asked to see it.
@@ -610,27 +610,15 @@ const CHAT_TOOLS: ToolDef[] = [
   {
     type: 'function',
     function: {
-      name: 'list_booking_types',
-      description: 'List the signed-in user\'s scheduling booking types, durations, timezones, and public /book/... links.',
-      parameters: {
-        type: 'object',
-        properties: {},
-      },
-    },
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'check_availability',
-      description: 'Check open calendar slots for one of the user\'s booking types and get its public /book/... link.',
+      name: 'get_booking_links',
+      description:
+        'Get the signed-in user\'s active scheduling event types, live /book/:username/:slug booking links, weekly availability timezone, and upcoming open time slots.',
       parameters: {
         type: 'object',
         properties: {
-          bookingTypeId: { type: 'number', description: 'Optional booking type ID' },
-          slug: { type: 'string', description: 'Optional booking type slug' },
-          fromDate: { type: 'string', description: 'Start date in YYYY-MM-DD format (defaults to today)' },
-          toDate: { type: 'string', description: 'End date in YYYY-MM-DD format (defaults to 7 days from fromDate)' },
-          maxSlots: { type: 'number', description: 'Max slots to return (1-30, default 12)' },
+          slug: { type: 'string', description: 'Optional event type slug to filter by' },
+          includeNextSlots: { type: 'boolean', description: 'Include upcoming available slots over the next 7 days (default true)' },
+          maxSlotsPerType: { type: 'number', description: 'Maximum open slots per event type (1-15, default 6)' },
         },
       },
     },
@@ -638,13 +626,12 @@ const CHAT_TOOLS: ToolDef[] = [
   {
     type: 'function',
     function: {
-      name: 'list_bookings',
-      description: 'List the signed-in user\'s scheduled meetings/bookings.',
+      name: 'get_upcoming_bookings',
+      description: 'Get the signed-in user\'s upcoming confirmed calendar bookings.',
       parameters: {
         type: 'object',
         properties: {
-          scope: { type: 'string', enum: ['upcoming', 'past', 'all'], description: 'Filter bookings (default: upcoming)' },
-          limit: { type: 'number', description: 'Maximum bookings to return (1-20, default 10)' },
+          limit: { type: 'number', description: 'Maximum upcoming bookings to return (1-25, default 10)' },
         },
       },
     },
@@ -827,53 +814,19 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
           latestDraft = saved;
           summary = `Updated draft`;
           result = { status: 'draft_updated', draftId: saved.draftId, threadId: saved.threadId, subject: saved.subject };
-        } else if (tc.name === 'list_booking_types') {
-          const types = await listBookingTypes(env, user);
-          summary = `Listed ${types.length} booking type${types.length === 1 ? '' : 's'}`;
-          result = {
-            count: types.length,
-            bookingTypes: types.map((t) => ({
-              id: t.id,
-              title: t.title,
-              slug: t.slug,
-              durationMin: t.durationMin,
-              timezone: t.timezone,
-              location: t.location,
-              active: t.active,
-              upcomingCount: t.upcomingCount,
-              publicUrl: t.publicUrl,
-            })),
-          };
-        } else if (tc.name === 'check_availability') {
-          const avail = await checkHostAvailabilityForAi(env, user, {
-            bookingTypeId: tc.args.bookingTypeId ? Number(tc.args.bookingTypeId) : undefined,
+        } else if (tc.name === 'get_booking_links') {
+          const links = await getBookingLinksForAi(env, user, {
             slug: typeof tc.args.slug === 'string' ? tc.args.slug : undefined,
-            fromDate: typeof tc.args.fromDate === 'string' ? tc.args.fromDate : undefined,
-            toDate: typeof tc.args.toDate === 'string' ? tc.args.toDate : undefined,
-            maxSlots: tc.args.maxSlots ? Number(tc.args.maxSlots) : undefined,
+            includeNextSlots: tc.args.includeNextSlots !== undefined ? Boolean(tc.args.includeNextSlots) : true,
+            maxSlotsPerType: tc.args.maxSlotsPerType ? Number(tc.args.maxSlotsPerType) : undefined,
           });
-          summary = `Checked availability (${avail.slots.length} open slot${avail.slots.length === 1 ? '' : 's'})`;
-          result = avail;
-        } else if (tc.name === 'list_bookings') {
-          const rawScope = String(tc.args.scope ?? 'upcoming');
-          const scope = rawScope === 'past' || rawScope === 'all' ? rawScope : 'upcoming';
-          const limit = Math.min(Math.max(Number(tc.args.limit) || 10, 1), 20);
-          const bookings = await listHostBookings(env, user, { scope, limit });
-          summary = `Listed ${bookings.length} ${scope} booking${bookings.length === 1 ? '' : 's'}`;
-          result = {
-            scope,
-            count: bookings.length,
-            bookings: bookings.map((b) => ({
-              id: b.id,
-              title: b.bookingTypeTitle,
-              guestName: b.guestName,
-              guestEmail: b.guestEmail,
-              startIso: b.startIso,
-              endIso: b.endIso,
-              status: b.status,
-              location: b.location,
-            })),
-          };
+          summary = `Fetched ${links.count} booking link${links.count === 1 ? '' : 's'} & availability`;
+          result = links;
+        } else if (tc.name === 'get_upcoming_bookings') {
+          const limit = tc.args.limit ? Number(tc.args.limit) : 10;
+          const upcoming = await getUpcomingBookingsForAi(env, user, limit);
+          summary = `Checked ${upcoming.count} upcoming booking${upcoming.count === 1 ? '' : 's'}`;
+          result = upcoming;
         } else if (tc.name === 'draft_nda_and_signing_link') {
           const signerName = String(tc.args.signerName ?? '').trim();
           const signerEmail = String(tc.args.signerEmail ?? '').trim();

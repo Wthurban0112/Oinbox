@@ -1,62 +1,47 @@
--- Phase 1: Scheduling & Booking (event types, weekly availability rules, date overrides, bookings)
+-- Native Cal.com-style Scheduling & Booking tables (booking_event_types, booking_availability, bookings)
 
-CREATE TABLE booking_types (
+CREATE TABLE IF NOT EXISTS booking_event_types (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
-  slug TEXT NOT NULL UNIQUE,
+  slug TEXT NOT NULL,
   title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
-  duration_min INTEGER NOT NULL DEFAULT 30 CHECK (duration_min BETWEEN 5 AND 480),
-  buffer_before_min INTEGER NOT NULL DEFAULT 0 CHECK (buffer_before_min BETWEEN 0 AND 240),
-  buffer_after_min INTEGER NOT NULL DEFAULT 0 CHECK (buffer_after_min BETWEEN 0 AND 240),
-  min_notice_min INTEGER NOT NULL DEFAULT 60 CHECK (min_notice_min >= 0),
-  max_days_ahead INTEGER NOT NULL DEFAULT 30 CHECK (max_days_ahead BETWEEN 1 AND 365),
-  timezone TEXT NOT NULL DEFAULT 'UTC',
-  location TEXT NOT NULL DEFAULT '',
-  active INTEGER NOT NULL DEFAULT 1,
+  duration_minutes INTEGER NOT NULL DEFAULT 30 CHECK (duration_minutes BETWEEN 5 AND 480),
+  location_type TEXT NOT NULL DEFAULT 'custom_link' CHECK (location_type IN ('custom_link', 'phone', 'in_person')),
+  location_value TEXT NOT NULL DEFAULT '',
+  is_active INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  UNIQUE (user_id, slug)
 );
 
-CREATE TABLE availability_rules (
+CREATE TABLE IF NOT EXISTS booking_availability (
   id INTEGER PRIMARY KEY,
-  booking_type_id INTEGER NOT NULL REFERENCES booking_types(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  timezone TEXT NOT NULL DEFAULT 'UTC',
   day_of_week INTEGER NOT NULL CHECK (day_of_week BETWEEN 0 AND 6),
-  start_min INTEGER NOT NULL CHECK (start_min BETWEEN 0 AND 1439),
-  end_min INTEGER NOT NULL CHECK (end_min BETWEEN 1 AND 1440 AND end_min > start_min)
+  start_time TEXT NOT NULL DEFAULT '09:00',
+  end_time TEXT NOT NULL DEFAULT '17:00',
+  is_enabled INTEGER NOT NULL DEFAULT 1,
+  UNIQUE (user_id, day_of_week)
 );
 
-CREATE TABLE availability_overrides (
+CREATE TABLE IF NOT EXISTS bookings (
   id INTEGER PRIMARY KEY,
-  booking_type_id INTEGER NOT NULL REFERENCES booking_types(id) ON DELETE CASCADE,
-  date TEXT NOT NULL,
-  is_unavailable INTEGER NOT NULL DEFAULT 1,
-  start_min INTEGER,
-  end_min INTEGER,
-  UNIQUE (booking_type_id, date)
-);
-
-CREATE TABLE bookings (
-  id INTEGER PRIMARY KEY,
-  booking_type_id INTEGER NOT NULL REFERENCES booking_types(id) ON DELETE CASCADE,
-  mailbox_id INTEGER NOT NULL REFERENCES mailboxes(id) ON DELETE CASCADE,
-  uid TEXT NOT NULL UNIQUE,
-  cancel_token TEXT NOT NULL UNIQUE,
+  event_type_id INTEGER NOT NULL REFERENCES booking_event_types(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   guest_name TEXT NOT NULL,
   guest_email TEXT NOT NULL,
+  guest_notes TEXT NOT NULL DEFAULT '',
   guest_timezone TEXT NOT NULL DEFAULT 'UTC',
-  notes TEXT NOT NULL DEFAULT '',
-  start_at INTEGER NOT NULL,
-  end_at INTEGER NOT NULL,
+  start_time_utc INTEGER NOT NULL,
+  end_time_utc INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
-  cancelled_at INTEGER,
-  cancel_reason TEXT,
-  ics_sent INTEGER NOT NULL DEFAULT 0,
+  cancel_token TEXT NOT NULL UNIQUE,
   created_at INTEGER NOT NULL
 );
 
-CREATE INDEX idx_booking_types_user ON booking_types(user_id);
-CREATE INDEX idx_avail_rules_type ON availability_rules(booking_type_id, day_of_week);
-CREATE INDEX idx_bookings_type_time ON bookings(booking_type_id, start_at, end_at, status);
-CREATE INDEX idx_bookings_mailbox_time ON bookings(mailbox_id, start_at);
+CREATE INDEX IF NOT EXISTS idx_booking_event_types_user ON booking_event_types(user_id);
+CREATE INDEX IF NOT EXISTS idx_booking_availability_user ON booking_availability(user_id, day_of_week);
+CREATE INDEX IF NOT EXISTS idx_bookings_user_time ON bookings(user_id, start_time_utc, end_time_utc, status);
+CREATE INDEX IF NOT EXISTS idx_bookings_event_type ON bookings(event_type_id, start_time_utc);
