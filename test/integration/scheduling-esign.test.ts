@@ -227,6 +227,114 @@ describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
     expect(ics).toContain('SUMMARY:Intro\\, Call\\; Team');
     expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2');
   });
+
+  it('sanitizes rich HTML descriptions, renders clickable links in confirmation emails, converts HTML cleanly for .ics, and keeps plain-text compatibility', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [mailbox] = await admin.get('/api/mailboxes');
+
+    await admin.put('/api/booking/availability', {
+      timezone: 'UTC',
+      days: [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
+        dayOfWeek,
+        startTime: '09:00',
+        endTime: '17:00',
+        isEnabled: true,
+      })),
+    });
+
+    const dirtyHtml = [
+      '<p><strong>Welcome</strong> &amp; <em>quick prep</em>:</p>',
+      '<ul>',
+      '<li>Review <a href="https://example.com/prep" onclick="alert(1)">Prep Doc</a></li>',
+      '<li>Bring <u>top questions</u></li>',
+      '</ul>',
+      '<ol><li>Check audio</li><li>Join on time</li></ol>',
+      '<script>alert("xss")</script>',
+      '<iframe src="https://evil.example"></iframe>',
+      '<a href="javascript:alert(1)">Unsafe Link</a>',
+    ].join('');
+
+    const created = await admin.post('/api/booking/event-types', {
+      mailboxId: mailbox.id,
+      title: 'Rich Prep Call',
+      slug: 'rich-prep-call',
+      description: dirtyHtml,
+      durationMinutes: 30,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/rich',
+    });
+
+    // Stored HTML is strictly sanitized with safe target/rel attributes on valid links
+    expect(created.description).toContain('<strong>Welcome</strong>');
+    expect(created.description).toContain('<em>quick prep</em>');
+    expect(created.description).toContain('<u>top questions</u>');
+    expect(created.description).toContain('href="https://example.com/prep"');
+    expect(created.description).toContain('target="_blank"');
+    expect(created.description).toContain('rel="noopener noreferrer"');
+    expect(created.description).not.toContain('<script');
+    expect(created.description).not.toContain('<iframe');
+    expect(created.description).not.toContain('onclick');
+    expect(created.description).not.toContain('javascript:');
+
+    // Public booking page endpoint returns the sanitized HTML description
+    const anon = new Client();
+    const pub = await anon.get('/api/public/book/admin/rich-prep-call');
+    expect(pub.description).toBe(created.description);
+
+    // Book a slot and verify HTML confirmation email + .ics plain-text conversion
+    const targetDay = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const { slots } = await anon.get(`/api/public/book/admin/rich-prep-call/slots?from=${targetDay}&to=${targetDay}`);
+    expect(slots.length).toBeGreaterThan(0);
+
+    const confirmation = await anon.post('/api/public/book/admin/rich-prep-call', {
+      startIso: slots[0].startIso,
+      guestName: 'Morgan Guest',
+      guestEmail: 'morgan@client.test',
+      guestTimezone: 'UTC',
+      guestNotes: 'Looking forward to it',
+    });
+    expect(confirmation.emailSent).toBe(true);
+
+    const guestMail = fakes.state.resend.emails.find(
+      (m) => (m.to as string[]).some((addr) => addr.includes('morgan@client.test')),
+    ) as { html?: string; text?: string; attachments?: Array<{ filename: string; content: string }> } | undefined;
+    expect(guestMail).toBeTruthy();
+
+    // HTML confirmation email renders rich HTML with styled clickable links and zero XSS
+    expect(guestMail?.html).toContain('<strong>Welcome</strong>');
+    expect(guestMail?.html).toContain('href="https://example.com/prep"');
+    expect(guestMail?.html).toContain('text-decoration:underline');
+    expect(guestMail?.html).not.toContain('<script');
+    expect(guestMail?.html).not.toContain('<iframe');
+    expect(guestMail?.html).not.toContain('onclick');
+
+    // Plain-text email & attached .ics preserve URLs and list bullets without raw HTML tags
+    expect(guestMail?.text).toContain('Prep Doc (https://example.com/prep)');
+    expect(guestMail?.text).toContain('- Review Prep Doc (https://example.com/prep)');
+    expect(guestMail?.text).toContain('1. Check audio');
+    expect(guestMail?.text).not.toContain('<strong>');
+
+    const icsRaw = await anon.request('GET', `/api/public/book/ics/${confirmation.cancelToken}`);
+    expect(icsRaw.status).toBe(200);
+    const unfoldedIcs = (await icsRaw.text()).replace(/\r\n /g, '');
+    expect(unfoldedIcs).toContain('Prep Doc (https://example.com/prep)');
+    expect(unfoldedIcs).toContain('- Bring top questions');
+    expect(unfoldedIcs).toContain('1. Check audio');
+    expect(unfoldedIcs).not.toContain('<a ');
+    expect(unfoldedIcs).not.toContain('<script');
+
+    // Backward compatibility: plain-text description stays clean plain text on save & renders safely
+    const plainEv = await admin.post('/api/booking/event-types', {
+      mailboxId: mailbox.id,
+      title: 'Legacy Plain Call',
+      slug: 'legacy-plain-call',
+      description: 'First line.\nSecond line.',
+      durationMinutes: 15,
+    });
+    expect(plainEv.description).toBe('First line.\nSecond line.');
+  });
 });
 
 describe('Phase 2: DocuSeal-style Contracts & E-Sign (src/esign/*)', () => {

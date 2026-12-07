@@ -44,7 +44,7 @@ const eventTypeSchema = z.object({
   mailboxId: z.number().int().positive().optional(),
   slug: z.string().trim().max(64).optional(),
   title: z.string().trim().min(1).max(120),
-  description: z.string().max(2000).optional(),
+  description: z.string().max(8000).optional(),
   durationMinutes: z.number().int().min(5).max(480).optional(),
   locationType: z.enum(['custom_link', 'phone', 'in_person']).optional(),
   locationValue: z.string().max(500).optional(),

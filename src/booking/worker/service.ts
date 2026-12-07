@@ -24,6 +24,8 @@ import {
   type PublicCancelBookingInfo,
   type UserAvailability,
 } from '../shared/types';
+import { descriptionHtmlToPlainText } from '../shared/description';
+import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
 import { buildIcsInvite } from './ics';
 import {
   addDays,
@@ -285,6 +287,7 @@ export async function createEventType(
   const durationMinutes = Math.min(Math.max(Number(input.durationMinutes) || 30, 5), 480);
   const locationType: BookingLocationType =
     input.locationType === 'phone' || input.locationType === 'in_person' ? input.locationType : 'custom_link';
+  const cleanDescription = await sanitizeBookingDescription(input.description);
   const id = newId();
   const now = Date.now();
 
@@ -298,7 +301,7 @@ export async function createEventType(
     mailboxId,
     slug,
     title,
-    (input.description ?? '').trim().slice(0, 2000),
+    cleanDescription,
     durationMinutes,
     locationType,
     (input.locationValue ?? '').trim().slice(0, 500),
@@ -359,6 +362,7 @@ export async function updateEventType(
     patch.locationType === 'custom_link' || patch.locationType === 'phone' || patch.locationType === 'in_person'
       ? patch.locationType
       : existing.location_type;
+  const cleanDescription = patch.description !== undefined ? await sanitizeBookingDescription(patch.description) : existing.description;
 
   await run(
     db,
@@ -369,7 +373,7 @@ export async function updateEventType(
     mailboxId,
     slug,
     title,
-    patch.description !== undefined ? patch.description.trim().slice(0, 2000) : existing.description,
+    cleanDescription,
     patch.durationMinutes !== undefined ? Math.min(Math.max(Number(patch.durationMinutes) || 30, 5), 480) : existing.duration_minutes,
     locationType,
     patch.locationValue !== undefined ? patch.locationValue.trim().slice(0, 500) : existing.location_value,
@@ -542,6 +546,8 @@ export async function createPublicBooking(
   const cancelUrl = publicCancelUrl(settings.appUrl, cancelToken);
   const friendlyGuest = formatFriendlyRange(matched.startTimeUtc, matched.endTimeUtc, guestTz);
   const friendlyHost = formatFriendlyRange(matched.startTimeUtc, matched.endTimeUtc, hostTz);
+  const eventDescriptionPlain = descriptionHtmlToPlainText(ev.description);
+  const eventDescriptionEmailHtml = await renderBookingDescriptionEmailHtml(ev.description);
 
   const ics = buildIcsInvite({
     uid: bookingUid(id, ev.mailbox_address),
@@ -552,6 +558,7 @@ export async function createPublicBooking(
     summary: `${ev.title} (${ev.host_name} & ${guestName})`,
     description: [
       `Event: ${ev.title}`,
+      eventDescriptionPlain ? `\n${eventDescriptionPlain}\n` : '',
       `Host: ${ev.host_name} <${ev.mailbox_address}>`,
       `Guest: ${guestName} <${guestEmail}>`,
       `Location: ${locationDisplay}`,
@@ -577,6 +584,7 @@ export async function createPublicBooking(
     `Hi ${guestName},`,
     '',
     `Your booking for "${ev.title}" with ${ev.host_name} is confirmed.`,
+    eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
     '',
     `When: ${friendlyGuest}`,
     `Where: ${locationDisplay}`,
@@ -591,9 +599,10 @@ export async function createPublicBooking(
   const guestHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
     <p>Hi ${escapeHtml(guestName)},</p>
     <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(ev.host_name)} is confirmed.</p>
+    ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
     <p><strong>When:</strong> ${escapeHtml(friendlyGuest)}<br/><strong>Where:</strong> ${escapeHtml(locationDisplay)}${guestNotes ? `<br/><strong>Notes:</strong> ${escapeHtml(guestNotes)}` : ''}</p>
     <p>A calendar invite (<code>invite.ics</code>) is attached to this email.</p>
-    <p style="font-size:12px;color:#555">Need to cancel? <a href="${escapeHtml(cancelUrl)}">${escapeHtml(cancelUrl)}</a></p>
+    <p style="font-size:12px;color:#555">Need to cancel? <a href="${escapeHtml(cancelUrl)}" style="color:#4f46e5;text-decoration:underline">${escapeHtml(cancelUrl)}</a></p>
   </div>`;
 
   const hostText = [
@@ -602,6 +611,7 @@ export async function createPublicBooking(
     `Guest: ${guestName} <${guestEmail}>`,
     `When: ${friendlyHost}`,
     `Where: ${locationDisplay}`,
+    eventDescriptionPlain ? `Event details:\n${eventDescriptionPlain}` : '',
     guestNotes ? `Notes: ${guestNotes}` : '',
     `Cancel link: ${cancelUrl}`,
   ]
@@ -654,6 +664,7 @@ export async function createPublicBooking(
 interface JoinedBookingRow extends BookingRow {
   et_title: string;
   et_slug: string;
+  et_description: string;
   et_duration: number;
   et_location_type: BookingLocationType;
   et_location_value: string;
@@ -665,7 +676,7 @@ interface JoinedBookingRow extends BookingRow {
 async function loadBookingWithHostByToken(db: D1Database, cancelToken: string): Promise<JoinedBookingRow | null> {
   return first<JoinedBookingRow>(
     db,
-    `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.duration_minutes AS et_duration,
+    `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.description AS et_description, et.duration_minutes AS et_duration,
             et.location_type AS et_location_type, et.location_value AS et_location_value,
             et.mailbox_id AS mailbox_id, m.address AS mailbox_address,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
@@ -701,6 +712,13 @@ export async function getPublicBookingByCancelToken(env: Env, cancelToken: strin
 export async function getBookingIcsByCancelToken(env: Env, cancelToken: string): Promise<{ filename: string; ics: string }> {
   const row = await loadBookingWithHostByToken(env.DB, cancelToken);
   if (!row) throw notFound('Booking invite not found.');
+  const eventDescriptionPlain = descriptionHtmlToPlainText(row.et_description);
+  const icsDescription = [
+    eventDescriptionPlain,
+    row.guest_notes ? `Notes: ${row.guest_notes}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n') || `Scheduled via OpenInbox with ${row.host_name}`;
   const ics = buildIcsInvite({
     uid: bookingUid(row.id, row.mailbox_address),
     method: row.status === 'cancelled' ? 'CANCEL' : 'REQUEST',
@@ -708,7 +726,7 @@ export async function getBookingIcsByCancelToken(env: Env, cancelToken: string):
     startTimeUtc: row.start_time_utc,
     endTimeUtc: row.end_time_utc,
     summary: `${row.et_title} (${row.host_name} & ${row.guest_name})`,
-    description: row.guest_notes || `Scheduled via OpenInbox with ${row.host_name}`,
+    description: icsDescription,
     location: formatLocationDisplay(row.et_location_type, row.et_location_value),
     organizerName: row.host_name,
     organizerEmail: row.mailbox_address,
