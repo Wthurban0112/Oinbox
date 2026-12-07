@@ -14,6 +14,7 @@ import {
   type BookingLocationType,
   type PublicBookingEventInfo,
 } from '../shared/types';
+import { sanitizeBookingDescriptionClient } from './descriptionHtml';
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -258,7 +259,17 @@ export default function PublicBookPage() {
               <div className="border-b border-border bg-surface-2/40 p-6 md:border-r md:border-b-0">
                 <div className="text-xs font-medium tracking-wide text-muted uppercase">{info.hostName}</div>
                 <h1 className="mt-1 text-xl font-semibold tracking-tight">{info.title}</h1>
-                {info.description && <p className="mt-2.5 text-sm leading-relaxed text-muted whitespace-pre-wrap">{info.description}</p>}
+                {(() => {
+                  const safeDesc = sanitizeBookingDescriptionClient(info.description);
+                  if (!safeDesc) return null;
+                  return (
+                    <div
+                      className="booking-rich-text mt-2.5 text-sm leading-relaxed text-muted"
+                      // Safe: sanitized both server-side via HTMLRewriter and client-side via DOMPurify allowlist.
+                      dangerouslySetInnerHTML={{ __html: safeDesc }}
+                    />
+                  );
+                })()}
 
                 <div className="mt-5 space-y-2.5 text-[13px] text-muted">
                   <div className="flex items-center gap-2">

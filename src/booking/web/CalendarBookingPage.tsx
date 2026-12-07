@@ -21,7 +21,7 @@ import { useAction, useInvalidate } from '../../web/lib/hooks';
 import { copyText } from '../../web/lib/utils';
 import type { Mailbox } from '../../web/lib/types';
 import { Button } from '../../web/components/ui/button';
-import { Field, Input, Select, Switch, Textarea } from '../../web/components/ui/form';
+import { Field, Input, Select, Switch } from '../../web/components/ui/form';
 import { Alert, Badge, Card, CardHeader, EmptyState, PageHeader, PageSpinner, StatusPill } from '../../web/components/ui/misc';
 import { ConfirmDialog, Dialog, useToast } from '../../web/components/ui/overlay';
 import {
@@ -33,6 +33,8 @@ import {
   type BookingRecord,
   type UserAvailability,
 } from '../shared/types';
+import { DescriptionEditor } from './DescriptionEditor';
+import { descriptionToPlainPreview } from './descriptionHtml';
 
 const DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -168,7 +170,9 @@ export default function CalendarBookingPage() {
                     />
                   </div>
 
-                  {et.description && <p className="line-clamp-2 text-xs text-muted">{et.description}</p>}
+                  {descriptionToPlainPreview(et.description) && (
+                    <p className="line-clamp-2 text-xs text-muted">{descriptionToPlainPreview(et.description)}</p>
+                  )}
 
                   <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-muted">
                     <span className="inline-flex items-center gap-1">
@@ -524,8 +528,12 @@ function EventTypeDialog({
           <Field label="Location details">
             <Input value={locationValue} onChange={(e) => setLocationValue(e.target.value)} placeholder={locationPlaceholder} />
           </Field>
-          <Field label="Description (optional)" className="sm:col-span-2">
-            <Textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Quick intro chat to discuss your goals." />
+          <Field
+            label="Description (optional)"
+            hint="Supports bold, italic, underline, lists, clickable links, or raw HTML."
+            className="sm:col-span-2"
+          >
+            <DescriptionEditor value={description} onChange={setDescription} />
           </Field>
         </div>
       </form>

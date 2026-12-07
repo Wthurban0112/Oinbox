@@ -658,8 +658,10 @@ const CHAT_TOOLS: ToolDef[] = [
         properties: {
           templateId: { type: 'number', description: 'Optional numeric signature template ID from list_signature_templates' },
           templateTitle: { type: 'string', description: 'Optional template title to match (e.g. "Mutual NDA" or "Service Agreement")' },
-          signerName: { type: 'string', description: 'Full name of the recipient signer' },
-          signerEmail: { type: 'string', description: 'Email address of the recipient signer' },
+          signerName: { type: 'string', description: 'Full name of the external recipient signer' },
+          signerEmail: { type: 'string', description: 'Email address of the external recipient signer' },
+          countersignerName: { type: 'string', description: 'Optional internal countersigner name for two-party signing' },
+          countersignerEmail: { type: 'string', description: 'Optional internal countersigner email for two-party signing' },
           threadId: { type: 'number', description: 'Optional thread ID to save a reply draft containing the signing link' },
           emailMessage: { type: 'string', description: 'Optional plain-text email draft body (if omitted, a clean message with the signing link is drafted)' },
         },
@@ -841,6 +843,8 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
             templateTitle: typeof tc.args.templateTitle === 'string' ? tc.args.templateTitle : undefined,
             signerName,
             signerEmail,
+            countersignerName: typeof tc.args.countersignerName === 'string' ? tc.args.countersignerName : undefined,
+            countersignerEmail: typeof tc.args.countersignerEmail === 'string' ? tc.args.countersignerEmail : undefined,
             mailboxId: targetMailboxId,
           });
 

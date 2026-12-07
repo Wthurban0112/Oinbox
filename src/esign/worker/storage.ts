@@ -19,24 +19,24 @@ export function storageKindOf(fileKey: string): 'r2' | 'r2_s3' | 'd1' {
   return 'd1';
 }
 
-export async function putPdfFile(env: Env, relativeKey: string, bytes: Uint8Array): Promise<string> {
+export async function putPdfFile(env: Env, relativeKey: string, bytes: Uint8Array, contentType = 'application/pdf'): Promise<string> {
   if (env.DOCS_BUCKET) {
-    if (bytes.byteLength > MAX_R2_PDF_BYTES) throw badRequest('PDF exceeds the 15 MB limit.');
-    await env.DOCS_BUCKET.put(relativeKey, bytes, { httpMetadata: { contentType: 'application/pdf' } });
+    if (bytes.byteLength > MAX_R2_PDF_BYTES) throw badRequest('File exceeds the 15 MB limit.');
+    await env.DOCS_BUCKET.put(relativeKey, bytes, { httpMetadata: { contentType } });
     return `r2:${relativeKey}`;
   }
 
   const settings = await loadSettings(env.DB);
   const s3 = await r2Store(env, settings);
   if (s3) {
-    if (bytes.byteLength > MAX_R2_PDF_BYTES) throw badRequest('PDF exceeds the 15 MB limit.');
-    await s3.put(relativeKey, bytes, 'application/pdf');
+    if (bytes.byteLength > MAX_R2_PDF_BYTES) throw badRequest('File exceeds the 15 MB limit.');
+    await s3.put(relativeKey, bytes, contentType);
     return `r2s3:${relativeKey}`;
   }
 
-  // Safe D1 chunked fallback for PDFs under 1.5 MB when DOCS_BUCKET is not yet bound.
+  // Safe D1 chunked fallback for files under 1.5 MB when DOCS_BUCKET is not yet bound.
   if (bytes.byteLength > MAX_D1_FALLBACK_PDF_BYTES) {
-    throw badRequest('PDF is larger than 1.5 MB. Bind the DOCS_BUCKET R2 bucket in Cloudflare to store larger PDFs.');
+    throw badRequest('File is larger than 1.5 MB. Bind the DOCS_BUCKET R2 bucket in Cloudflare to store larger files.');
   }
   const fullKey = `d1:${relativeKey}`;
   const b64 = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');

@@ -194,21 +194,23 @@ A native, Cal.com-style scheduling module (`src/booking/*`) running 100% serverl
 
 ## Contracts & E-Sign
 
-A native, DocuSeal-style PDF e-signature and cryptographic sealing module (`src/esign/*`) built with pure-JS edge libraries (`pdf-lib` on the Worker, `pdfjs-dist` in the browser, Web Crypto SHA-256) and self-initializing D1 tables (`signature_templates`, `signature_requests`, `signature_file_chunks`).
+A native, DocuSeal-style PDF e-signature and cryptographic sealing module (`src/esign/*`) built with pure-JS edge libraries (`pdf-lib` on the Worker, `pdfjs-dist` in the browser, Web Crypto SHA-256) and self-initializing D1 tables (`signature_templates`, `signature_requests`, `signature_request_signers`, `signature_file_chunks`).
 
 - **Dashboard ("Contracts & E-Sign" tab — `/esign`):**
-  - **Visual Template Field Editor:** Upload any PDF (Mutual NDA, Service Agreement, etc.) or generate a ready-to-use **Starter Mutual NDA**, render every page in the browser via `pdfjs-dist`, and click/drag to place **Signature**, **Initials**, **Date**, and **Text** fields onto exact page coordinates.
-  - **Send & Track Requests:** Create signing requests from a template and business mailbox, copy `/sign/:signing_token` links, monitor live statuses (`pending`, `viewed`, `completed`, `declined`), inspect chronological audit logs + SHA-256 hashes, and download finalized sealed PDFs.
+  - **Visual Multi-Party Template Field Editor:** Upload any PDF (Mutual NDA, Service Agreement, etc.) or generate a ready-to-use **Starter Mutual NDA**, render every page in the browser via `pdfjs-dist`, and click/drag to place **Signature**, **Initials**, **Date**, and **Text** fields assigned to either **Party B (External Recipient)** or **Party A (Internal Countersigner)** with color-coded role badges.
+  - **Post-Signing Packet & Chain to Booking:** Attach an optional custom file per template (e.g., *Company Policy*, *Onboarding Guide*, or *Welcome Packet*) stored in R2 (`DOCS_BUCKET` or D1 fallback), choose whether to send it as a **separate email attachment** (`separate_attachment`) or **merge its PDF pages directly before the Audit Certificate** (`merge_into_pdf`), and optionally link any Phase 1 Booking Event Type for a one-click **"Schedule Your Kickoff Call"** CTA upon completion.
+  - **Single-Signer or Dual-Company Countersigning:** Send single-signer requests or add an internal countersigner with sequential signing order (e.g., External Recipient signs first → automatically emails Internal Countersigner → seals and distributes only after all parties sign), track per-party status pills (`waiting`, `pending`, `viewed`, `signed`, `declined`), copy unique `/sign/:signing_token` links, inspect chronological audit logs + SHA-256 hashes, and download finalized sealed PDFs.
 - **Public Signing Portal (`/sign/:signing_token` — no login required):**
-  - Mobile-friendly signing room matching OpenInbox's light/dark theme.
-  - Automatically records `viewed_at`, `CF-Connecting-IP`, and browser `User-Agent` on first open.
-  - Recipients draw a signature on an HTML5 `<canvas>` or type a stylized signature, fill required Date/Text/Initials fields live over the rendered PDF, consent electronically, and click **"Adopt & Sign"** (or **Decline**).
+  - Mobile-friendly signing room matching OpenInbox's light/dark theme, with a live multi-party progress strip and read-only previews of earlier signers' stamped fields when countersigning.
+  - Automatically records `viewed_at`, `CF-Connecting-IP`, and browser `User-Agent` per signer on first open.
+  - Signers draw a signature on an HTML5 `<canvas>` or type a stylized signature, fill required Date/Text/Initials fields live over the rendered PDF, consent electronically, and click **"Adopt & Sign"** (or **Decline**). After full completion, the portal displays the sealed download and optional **Chain-to-Booking** CTA button.
 - **Server-Side PDF Sealing, SHA-256 Audit Certificate & R2 Storage:**
-  - Embeds PNG drawn signatures/initials and text/date values onto the exact placed coordinates using `pdf-lib`.
-  - Appends a formal **Certificate of Completion & Audit Trail** page listing Document ID, Title, Signer & Sender, UTC timestamps (`Created`, `Viewed`, `Signed`), Signer IP, User-Agent, and cryptographic digests, then computes the finalized PDF's **SHA-256 hash** via `crypto.subtle.digest('SHA-256', ...)`.
-  - Stores PDFs in Cloudflare R2 (`DOCS_BUCKET` → `openinbox-documents`) with an automatic chunked D1 fallback (up to 1.5 MB) if `DOCS_BUCKET` is not bound yet, and emails the sealed PDF attached to both the sender's business mailbox and the signer.
+  - Triggers final sealing only after every required signer has signed, stamping all parties' PNG signatures/initials and text/date values onto their exact coordinates via `pdf-lib`.
+  - In `merge_into_pdf` mode, appends the custom packet PDF pages directly after the signed agreement and before the Certificate of Completion page.
+  - Appends a formal **Certificate of Completion & Audit Trail** page listing Document ID, Title, all Parties (`Party A` & `Party B`) with individual UTC timestamps (`Viewed`, `Signed`), IPs, User-Agents, post-signing packet metadata, and cryptographic digests, then computes the finalized PDF's **SHA-256 hash** via `crypto.subtle.digest('SHA-256', ...)`.
+  - Stores PDFs in Cloudflare R2 (`DOCS_BUCKET` → `openinbox-documents`) with an automatic chunked D1 fallback (up to 1.5 MB) if `DOCS_BUCKET` is not bound yet, and emails the sealed PDF (plus any `separate_attachment` custom packet and booking CTA) to all signing parties and the sender's business mailbox.
 - **AI Side Panel Integration:**
-  - Strictly scoped to the signed-in `user_id`, the AI tools `list_signature_templates` and `create_signature_request` let you ask *"Draft an NDA reply for this lead"* to generate a personalized `/sign/:signing_token` link and insert it straight into your reply draft.
+  - Strictly scoped to the signed-in `user_id`, the AI tools `list_signature_templates` and `create_signature_request` (with optional `countersignerName` / `countersignerEmail`) let you ask *"Draft an NDA reply for this lead"* to generate a personalized `/sign/:signing_token` link and insert it straight into your reply draft.
 
 ## Deploy
 

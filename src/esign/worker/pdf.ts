@@ -1,9 +1,9 @@
-// Pure-JS server-side PDF generator, coordinate-accurate field stamper, and SHA-256
-// Certificate of Completion builder using pdf-lib + Web Crypto (Cloudflare Workers compatible).
+// Pure-JS server-side PDF generator, multi-party coordinate-accurate field stamper,
+// post-signing PDF merger, and SHA-256 Certificate of Completion builder using pdf-lib + Web Crypto.
 import { Buffer } from 'node:buffer';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { sha256Hex } from '../../worker/lib/crypto';
-import type { AuditLogEntry, FieldSubmissionValue, SignatureField } from '../shared/types';
+import type { AuditLogEntry, FieldSubmissionValue, SignatureField, SignerRole } from '../shared/types';
 
 // Standard WinAnsi fonts reject codepoints outside Windows-1252; normalize safely.
 export function pdfSafeText(raw: string): string {
@@ -64,8 +64,8 @@ function decodePngDataUrl(dataUrl: string): Uint8Array {
   return new Uint8Array(Buffer.from(match[1], 'base64'));
 }
 
-// Generates a clean 1-page Mutual NDA starter PDF with pre-placed normalized Signature, Initials,
-// Date, and Full Name / Title fields so users and AI tools can start immediately.
+// Generates a clean 1-page Mutual NDA starter PDF with pre-placed normalized fields for BOTH
+// Party B (Recipient) and Party A (Sender / Countersigner).
 export async function generateStarterNdaPdf(input: {
   title?: string;
   senderName: string;
@@ -80,7 +80,6 @@ export async function generateStarterNdaPdf(input: {
 
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const fontItalic = await doc.embedFont(StandardFonts.TimesRomanItalic);
 
   const pageWidth = 612;
   const pageHeight = 792;
@@ -126,7 +125,7 @@ export async function generateStarterNdaPdf(input: {
     y -= 10;
   }
 
-  // Execution block near bottom of page 1 matching normalized field coordinates below
+  // Dual-party execution block at bottom of page 1
   const blockTop = 250;
   page.drawLine({ start: { x: margin, y: blockTop + 14 }, end: { x: pageWidth - margin, y: blockTop + 14 }, thickness: 0.75, color: rgb(0.82, 0.85, 0.9) });
   page.drawText('IN WITNESS WHEREOF, the Parties execute this Agreement electronically.', {
@@ -137,35 +136,37 @@ export async function generateStarterNdaPdf(input: {
     color: rgb(0.12, 0.14, 0.18),
   });
 
-  // Left side: Sender pre-signed
-  page.drawText('DISCLOSING PARTY (SENDER)', { x: margin, y: blockTop - 26, size: 8, font: fontBold, color: rgb(0.42, 0.46, 0.54) });
-  page.drawRectangle({ x: margin, y: blockTop - 94, width: 228, height: 58, borderColor: rgb(0.84, 0.87, 0.91), borderWidth: 0.8, color: rgb(0.98, 0.985, 0.995) });
-  page.drawText(pdfSafeText(input.senderName), { x: margin + 10, y: blockTop - 68, size: 17, font: fontItalic, color: rgb(0.12, 0.16, 0.25) });
-  page.drawText(pdfSafeText(input.senderEmail), { x: margin + 10, y: blockTop - 86, size: 8, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
+  // Left side: Party A (Sender / Countersigner)
+  page.drawText('PARTY A (SENDING COMPANY)', { x: margin, y: blockTop - 26, size: 8, font: fontBold, color: rgb(0.42, 0.46, 0.54) });
+  page.drawText('Authorized Signature:', { x: margin, y: blockTop - 40, size: 7.5, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
+  page.drawText('Representative Name / Title:', { x: margin, y: blockTop - 116, size: 7.5, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
+  page.drawText('Date:', { x: margin, y: blockTop - 160, size: 7.5, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
 
-  // Right side: Recipient fields (exact coordinates correspond to defaultFields below)
-  page.drawText('COUNTERPARTY (RECIPIENT)', { x: 318, y: blockTop - 26, size: 8, font: fontBold, color: rgb(0.42, 0.46, 0.54) });
+  // Right side: Party B (External Recipient)
+  page.drawText('PARTY B (COUNTERPARTY / RECIPIENT)', { x: 318, y: blockTop - 26, size: 8, font: fontBold, color: rgb(0.42, 0.46, 0.54) });
   page.drawText('Signature:', { x: 318, y: blockTop - 40, size: 7.5, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
   page.drawText('Full Name / Company:', { x: 318, y: blockTop - 116, size: 7.5, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
   page.drawText('Initials:', { x: 318, y: blockTop - 160, size: 7.5, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
   page.drawText('Date:', { x: 430, y: blockTop - 160, size: 7.5, font: fontRegular, color: rgb(0.42, 0.46, 0.54) });
 
-  // Normalized coordinates (top-left origin): y_top = (pageHeight - pdfY_top) / pageHeight
   const defaultFields: SignatureField[] = [
+    // Party B (Recipient) fields
     {
       id: 'sig-1',
       type: 'signature',
+      role: 'recipient',
       page: 1,
       x: 318 / pageWidth,
       y: (pageHeight - (blockTop - 44)) / pageHeight,
       width: 240 / pageWidth,
       height: 54 / pageHeight,
-      label: 'Signature',
+      label: 'Recipient Signature',
       required: true,
     },
     {
       id: 'text-1',
       type: 'text',
+      role: 'recipient',
       page: 1,
       x: 318 / pageWidth,
       y: (pageHeight - (blockTop - 120)) / pageHeight,
@@ -177,6 +178,7 @@ export async function generateStarterNdaPdf(input: {
     {
       id: 'init-1',
       type: 'initials',
+      role: 'recipient',
       page: 1,
       x: 318 / pageWidth,
       y: (pageHeight - (blockTop - 164)) / pageHeight,
@@ -188,6 +190,7 @@ export async function generateStarterNdaPdf(input: {
     {
       id: 'date-1',
       type: 'date',
+      role: 'recipient',
       page: 1,
       x: 430 / pageWidth,
       y: (pageHeight - (blockTop - 164)) / pageHeight,
@@ -196,10 +199,57 @@ export async function generateStarterNdaPdf(input: {
       label: 'Date Signed',
       required: true,
     },
+    // Party A (Sender / Countersigner) fields — required only when a countersigner is included
+    {
+      id: 'sender-sig-1',
+      type: 'signature',
+      role: 'sender',
+      page: 1,
+      x: margin / pageWidth,
+      y: (pageHeight - (blockTop - 44)) / pageHeight,
+      width: 230 / pageWidth,
+      height: 54 / pageHeight,
+      label: 'Countersigner Signature',
+      required: true,
+    },
+    {
+      id: 'sender-text-1',
+      type: 'text',
+      role: 'sender',
+      page: 1,
+      x: margin / pageWidth,
+      y: (pageHeight - (blockTop - 120)) / pageHeight,
+      width: 230 / pageWidth,
+      height: 26 / pageHeight,
+      label: 'Representative Name / Title',
+      required: true,
+    },
+    {
+      id: 'sender-date-1',
+      type: 'date',
+      role: 'sender',
+      page: 1,
+      x: margin / pageWidth,
+      y: (pageHeight - (blockTop - 164)) / pageHeight,
+      width: 128 / pageWidth,
+      height: 28 / pageHeight,
+      label: 'Countersign Date',
+      required: true,
+    },
   ];
 
   const bytes = await doc.save();
   return { bytes, defaultFields };
+}
+
+export interface SealSignerSummary {
+  role: SignerRole;
+  signerName: string;
+  signerEmail: string;
+  signerIp: string;
+  signerUserAgent: string;
+  viewedAt: number | null;
+  signedAt: number | null;
 }
 
 export interface SealPdfInput {
@@ -207,16 +257,15 @@ export interface SealPdfInput {
   title: string;
   senderName: string;
   senderEmail: string;
-  signerName: string;
-  signerEmail: string;
+  signers: SealSignerSummary[];
   fields: SignatureField[];
   submissions: FieldSubmissionValue[];
   createdAt: number;
-  viewedAt: number | null;
   completedAt: number;
-  signerIp: string;
-  signerUserAgent: string;
   auditLog: AuditLogEntry[];
+  mergeAttachmentPdfBytes?: Uint8Array | null;
+  mergeAttachmentName?: string | null;
+  separateAttachmentName?: string | null;
 }
 
 export async function sealPdfWithFieldsAndCertificate(
@@ -227,6 +276,7 @@ export async function sealPdfWithFieldsAndCertificate(
   documentHashSha256: string;
   originalHashSha256: string;
   contentHashSha256: string;
+  mergedPagesCount: number;
 }> {
   const originalHashSha256 = await sha256Hex(originalPdfBytes);
   const doc = await PDFDocument.load(originalPdfBytes);
@@ -238,7 +288,7 @@ export async function sealPdfWithFieldsAndCertificate(
   const pages = doc.getPages();
   const subMap = new Map(input.submissions.map((s) => [s.fieldId, s]));
 
-  // Stamp every placed field onto its exact page coordinates
+  // Stamp every placed field across all parties onto its exact page coordinates
   for (const field of input.fields) {
     const sub = subMap.get(field.id);
     if (!sub || !sub.value.trim()) continue;
@@ -249,7 +299,6 @@ export async function sealPdfWithFieldsAndCertificate(
     const fx = Math.max(0, Math.min(1, field.x)) * pw;
     const fw = Math.max(0.04, Math.min(1, field.width)) * pw;
     const fh = Math.max(0.02, Math.min(1, field.height)) * ph;
-    // Convert top-left normalized Y to pdf-lib bottom-left Y
     const fy = ph - (Math.max(0, Math.min(1, field.y)) * ph + fh);
 
     if ((field.type === 'signature' || field.type === 'initials') && sub.value.startsWith('data:image/png;base64,')) {
@@ -290,39 +339,56 @@ export async function sealPdfWithFieldsAndCertificate(
     }
   }
 
-  // Fallback stamp if the template had zero placed fields, ensuring the signature is always visibly applied.
+  // Fallback visible stamp if a template had zero placed fields
   if (input.fields.length === 0 && input.submissions.length > 0) {
     const lastPage = pages[pages.length - 1];
     const { width: pw } = lastPage.getSize();
-    const firstSub = input.submissions[0];
-    const boxW = 230;
-    const boxH = 66;
-    const bx = pw - 52 - boxW;
-    const by = 44;
-    lastPage.drawRectangle({ x: bx, y: by, width: boxW, height: boxH, color: rgb(0.975, 0.985, 1), borderColor: rgb(0.24, 0.38, 0.8), borderWidth: 1 });
-    if (firstSub.value.startsWith('data:image/png;base64,')) {
-      const pngImg = await doc.embedPng(decodePngDataUrl(firstSub.value));
-      const scale = Math.min((boxW - 16) / pngImg.width, 34 / pngImg.height);
-      lastPage.drawImage(pngImg, { x: bx + 8, y: by + 22, width: pngImg.width * scale, height: pngImg.height * scale });
-    } else {
-      lastPage.drawText(pdfSafeText(firstSub.value.trim() || input.signerName), {
-        x: bx + 10,
-        y: by + 30,
-        size: 17,
-        font: fontItalic,
-        color: rgb(0.07, 0.12, 0.26),
-      });
+    input.submissions.slice(0, 2).forEach(async () => undefined);
+    for (let idx = 0; idx < Math.min(input.submissions.length, 2); idx++) {
+      const sub = input.submissions[idx];
+      const signer = input.signers[idx] ?? input.signers[0];
+      const boxW = 225;
+      const boxH = 64;
+      const bx = idx === 0 ? pw - 52 - boxW : 52;
+      const by = 44;
+      lastPage.drawRectangle({ x: bx, y: by, width: boxW, height: boxH, color: rgb(0.975, 0.985, 1), borderColor: rgb(0.24, 0.38, 0.8), borderWidth: 1 });
+      if (sub.value.startsWith('data:image/png;base64,')) {
+        const pngImg = await doc.embedPng(decodePngDataUrl(sub.value));
+        const scale = Math.min((boxW - 16) / pngImg.width, 32 / pngImg.height);
+        lastPage.drawImage(pngImg, { x: bx + 8, y: by + 22, width: pngImg.width * scale, height: pngImg.height * scale });
+      } else {
+        lastPage.drawText(pdfSafeText(sub.value.trim() || signer?.signerName || 'Signed'), {
+          x: bx + 10,
+          y: by + 28,
+          size: 16,
+          font: fontItalic,
+          color: rgb(0.07, 0.12, 0.26),
+        });
+      }
+      if (signer) {
+        lastPage.drawText(pdfSafeText(`${signer.signerName} (${new Date(signer.signedAt ?? input.completedAt).toISOString()})`), {
+          x: bx + 8,
+          y: by + 8,
+          size: 6.2,
+          font: fontRegular,
+          color: rgb(0.35, 0.4, 0.48),
+        });
+      }
     }
-    lastPage.drawText(pdfSafeText(`Signed by ${input.signerName} (${new Date(input.completedAt).toISOString()})`), {
-      x: bx + 8,
-      y: by + 8,
-      size: 6.5,
-      font: fontRegular,
-      color: rgb(0.35, 0.4, 0.48),
-    });
   }
 
-  // Hash the stamped document content right before appending the Certificate of Completion page.
+  // Merge post-signing custom PDF packet right after the signed agreement and BEFORE the Audit Certificate!
+  let mergedPagesCount = 0;
+  if (input.mergeAttachmentPdfBytes && input.mergeAttachmentPdfBytes.byteLength > 0) {
+    const attachedPdf = await PDFDocument.load(input.mergeAttachmentPdfBytes);
+    const copied = await doc.copyPages(attachedPdf, attachedPdf.getPageIndices());
+    for (const p of copied) {
+      doc.addPage(p);
+      mergedPagesCount++;
+    }
+  }
+
+  // Hash the finalized content (signed agreement + merged post-sign packet if any) right before appending certificate.
   const stampedContentBytes = await doc.save();
   const contentHashSha256 = await sha256Hex(stampedContentBytes);
 
@@ -331,7 +397,6 @@ export async function sealPdfWithFieldsAndCertificate(
   const margin = 48;
   const cw = 612 - margin * 2;
   const createdIso = new Date(input.createdAt).toISOString();
-  const viewedIso = input.viewedAt ? new Date(input.viewedAt).toISOString() : 'N/A';
   const completedIso = new Date(input.completedAt).toISOString();
 
   certPage.drawRectangle({ x: 0, y: 716, width: 612, height: 76, color: rgb(0.07, 0.11, 0.19) });
@@ -342,7 +407,7 @@ export async function sealPdfWithFieldsAndCertificate(
     font: fontBold,
     color: rgb(1, 1, 1),
   });
-  certPage.drawText(pdfSafeText(`Document ID: ${input.documentId}   |   Status: COMPLETED   |   Signed: ${completedIso}`), {
+  certPage.drawText(pdfSafeText(`Document ID: ${input.documentId}   |   Status: COMPLETED   |   Completed: ${completedIso}`), {
     x: margin,
     y: 732,
     size: 8.2,
@@ -350,70 +415,102 @@ export async function sealPdfWithFieldsAndCertificate(
     color: rgb(0.76, 0.84, 0.95),
   });
 
-  let cy = 690;
-  certPage.drawText('DOCUMENT & SIGNER DETAILS', { x: margin, y: cy, size: 9, font: fontBold, color: rgb(0.35, 0.4, 0.48) });
-  cy -= 16;
+  let cy = 692;
+  certPage.drawText('DOCUMENT DETAILS', { x: margin, y: cy, size: 8.8, font: fontBold, color: rgb(0.35, 0.4, 0.48) });
+  cy -= 15;
 
-  const details: Array<[string, string]> = [
-    ['Document ID', input.documentId],
+  const docRows: Array<[string, string]> = [
     ['Document Title', input.title],
     ['Sender Mailbox', `${input.senderName} <${input.senderEmail}>`],
-    ['Signer', `${input.signerName} <${input.signerEmail}>`],
     ['Created (UTC)', createdIso],
-    ['Viewed (UTC)', viewedIso],
-    ['Signed (UTC)', completedIso],
-    ['Signer IP Address', input.signerIp || 'unknown'],
-    ['Browser User-Agent', (input.signerUserAgent || 'unknown').slice(0, 96)],
+    ['Completed (UTC)', completedIso],
   ];
-  for (const [label, value] of details) {
-    certPage.drawText(pdfSafeText(`${label}:`), { x: margin, y: cy, size: 8.4, font: fontBold, color: rgb(0.2, 0.24, 0.3) });
-    certPage.drawText(pdfSafeText(value), { x: margin + 122, y: cy, size: 8.4, font: fontRegular, color: rgb(0.12, 0.14, 0.18) });
-    cy -= 15;
+  if (mergedPagesCount > 0 && input.mergeAttachmentName) {
+    docRows.push(['Merged Packet', `${input.mergeAttachmentName} (+${mergedPagesCount} page${mergedPagesCount === 1 ? '' : 's'} merged before certificate)`]);
+  } else if (input.separateAttachmentName) {
+    docRows.push(['Delivered Attachment', `${input.separateAttachmentName} (attached separately with completion email)`]);
+  }
+  for (const [label, value] of docRows) {
+    certPage.drawText(pdfSafeText(`${label}:`), { x: margin, y: cy, size: 8.2, font: fontBold, color: rgb(0.2, 0.24, 0.3) });
+    certPage.drawText(pdfSafeText(value), { x: margin + 122, y: cy, size: 8.2, font: fontRegular, color: rgb(0.12, 0.14, 0.18) });
+    cy -= 14;
   }
 
-  cy -= 8;
-  certPage.drawRectangle({ x: margin, y: cy - 66, width: cw, height: 74, color: rgb(0.96, 0.97, 0.99), borderColor: rgb(0.82, 0.86, 0.92), borderWidth: 0.8 });
-  certPage.drawText('CRYPTOGRAPHIC INTEGRITY (SHA-256)', { x: margin + 12, y: cy - 8, size: 8.5, font: fontBold, color: rgb(0.18, 0.26, 0.46) });
-  certPage.drawText('Original PDF SHA-256:', { x: margin + 12, y: cy - 26, size: 7.8, font: fontBold, color: rgb(0.25, 0.28, 0.34) });
-  certPage.drawText(originalHashSha256, { x: margin + 148, y: cy - 26, size: 7.2, font: fontMono, color: rgb(0.1, 0.12, 0.16) });
-  certPage.drawText('Signed Content SHA-256:', { x: margin + 12, y: cy - 42, size: 7.8, font: fontBold, color: rgb(0.25, 0.28, 0.34) });
-  certPage.drawText(contentHashSha256, { x: margin + 148, y: cy - 42, size: 7.2, font: fontMono, color: rgb(0.1, 0.12, 0.16) });
-  certPage.drawText('Final sealed PDF SHA-256 is recorded in OpenInbox D1 and included in both parties\' completion emails.', {
-    x: margin + 12,
-    y: cy - 58,
-    size: 7,
+  cy -= 6;
+  certPage.drawText(`SIGNING PARTIES (${input.signers.length})`, { x: margin, y: cy, size: 8.8, font: fontBold, color: rgb(0.35, 0.4, 0.48) });
+  cy -= 14;
+  for (const s of input.signers) {
+    const roleLabel = s.role === 'sender' ? 'Party A (Countersigner)' : 'Party B (Recipient)';
+    const sViewed = s.viewedAt ? new Date(s.viewedAt).toISOString() : 'N/A';
+    const sSigned = s.signedAt ? new Date(s.signedAt).toISOString() : completedIso;
+    certPage.drawRectangle({ x: margin, y: cy - 34, width: cw, height: 42, color: rgb(0.975, 0.98, 0.995), borderColor: rgb(0.86, 0.89, 0.94), borderWidth: 0.6 });
+    certPage.drawText(pdfSafeText(`${roleLabel}: ${s.signerName} <${s.signerEmail}>`), {
+      x: margin + 8,
+      y: cy - 4,
+      size: 8.1,
+      font: fontBold,
+      color: rgb(0.12, 0.14, 0.18),
+    });
+    certPage.drawText(pdfSafeText(`Viewed: ${sViewed}   |   Signed: ${sSigned}   |   IP: ${s.signerIp || 'unknown'}`), {
+      x: margin + 8,
+      y: cy - 17,
+      size: 7.2,
+      font: fontMono,
+      color: rgb(0.28, 0.32, 0.38),
+    });
+    certPage.drawText(pdfSafeText(`UA: ${(s.signerUserAgent || 'unknown').slice(0, 100)}`), {
+      x: margin + 8,
+      y: cy - 29,
+      size: 6.8,
+      font: fontRegular,
+      color: rgb(0.42, 0.46, 0.52),
+    });
+    cy -= 48;
+  }
+
+  cy -= 4;
+  certPage.drawRectangle({ x: margin, y: cy - 58, width: cw, height: 66, color: rgb(0.96, 0.97, 0.99), borderColor: rgb(0.82, 0.86, 0.92), borderWidth: 0.8 });
+  certPage.drawText('CRYPTOGRAPHIC INTEGRITY (SHA-256)', { x: margin + 10, y: cy - 8, size: 8.2, font: fontBold, color: rgb(0.18, 0.26, 0.46) });
+  certPage.drawText('Original PDF SHA-256:', { x: margin + 10, y: cy - 24, size: 7.6, font: fontBold, color: rgb(0.25, 0.28, 0.34) });
+  certPage.drawText(originalHashSha256, { x: margin + 144, y: cy - 24, size: 7.1, font: fontMono, color: rgb(0.1, 0.12, 0.16) });
+  certPage.drawText('Signed Content SHA-256:', { x: margin + 10, y: cy - 38, size: 7.6, font: fontBold, color: rgb(0.25, 0.28, 0.34) });
+  certPage.drawText(contentHashSha256, { x: margin + 144, y: cy - 38, size: 7.1, font: fontMono, color: rgb(0.1, 0.12, 0.16) });
+  certPage.drawText('Final sealed PDF SHA-256 is recorded in OpenInbox D1 and delivered in all completion emails.', {
+    x: margin + 10,
+    y: cy - 52,
+    size: 6.8,
     font: fontRegular,
     color: rgb(0.4, 0.45, 0.52),
   });
-  cy -= 88;
+  cy -= 78;
 
-  certPage.drawText('CHRONOLOGICAL AUDIT TRAIL', { x: margin, y: cy, size: 9, font: fontBold, color: rgb(0.35, 0.4, 0.48) });
+  certPage.drawText('CHRONOLOGICAL AUDIT TRAIL', { x: margin, y: cy, size: 8.8, font: fontBold, color: rgb(0.35, 0.4, 0.48) });
+  cy -= 14;
+
+  certPage.drawRectangle({ x: margin, y: cy - 4, width: cw, height: 16, color: rgb(0.93, 0.94, 0.97) });
+  certPage.drawText('TIMESTAMP (UTC)', { x: margin + 6, y: cy, size: 7.2, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
+  certPage.drawText('EVENT', { x: margin + 124, y: cy, size: 7.2, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
+  certPage.drawText('ACTOR', { x: margin + 216, y: cy, size: 7.2, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
+  certPage.drawText('IP ADDRESS', { x: margin + 404, y: cy, size: 7.2, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
   cy -= 16;
 
-  certPage.drawRectangle({ x: margin, y: cy - 4, width: cw, height: 18, color: rgb(0.93, 0.94, 0.97) });
-  certPage.drawText('TIMESTAMP (UTC)', { x: margin + 6, y: cy + 1, size: 7.5, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
-  certPage.drawText('EVENT', { x: margin + 128, y: cy + 1, size: 7.5, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
-  certPage.drawText('ACTOR', { x: margin + 196, y: cy + 1, size: 7.5, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
-  certPage.drawText('IP ADDRESS', { x: margin + 394, y: cy + 1, size: 7.5, font: fontBold, color: rgb(0.22, 0.25, 0.32) });
-  cy -= 18;
-
-  for (const ev of input.auditLog.slice(0, 14)) {
-    if (cy < 92) break;
-    certPage.drawText(ev.timestampUtc.replace('T', ' ').slice(0, 19) + 'Z', { x: margin + 6, y: cy, size: 7.3, font: fontMono, color: rgb(0.2, 0.22, 0.26) });
-    certPage.drawText(ev.event.toUpperCase(), { x: margin + 128, y: cy, size: 7.3, font: fontBold, color: rgb(0.14, 0.22, 0.4) });
-    certPage.drawText(pdfSafeText(`${ev.actorName} <${ev.actorEmail}>`).slice(0, 35), { x: margin + 196, y: cy, size: 7.3, font: fontRegular, color: rgb(0.15, 0.17, 0.22) });
-    certPage.drawText(pdfSafeText(ev.ipAddress || '-').slice(0, 22), { x: margin + 394, y: cy, size: 7.3, font: fontMono, color: rgb(0.35, 0.38, 0.44) });
-    cy -= 15;
+  for (const ev of input.auditLog.slice(0, 12)) {
+    if (cy < 86) break;
+    certPage.drawText(ev.timestampUtc.replace('T', ' ').slice(0, 19) + 'Z', { x: margin + 6, y: cy, size: 7.1, font: fontMono, color: rgb(0.2, 0.22, 0.26) });
+    certPage.drawText(ev.event.toUpperCase().slice(0, 18), { x: margin + 124, y: cy, size: 7.1, font: fontBold, color: rgb(0.14, 0.22, 0.4) });
+    certPage.drawText(pdfSafeText(`${ev.actorName} <${ev.actorEmail}>`).slice(0, 34), { x: margin + 216, y: cy, size: 7.1, font: fontRegular, color: rgb(0.15, 0.17, 0.22) });
+    certPage.drawText(pdfSafeText(ev.ipAddress || '-').slice(0, 20), { x: margin + 404, y: cy, size: 7.1, font: fontMono, color: rgb(0.35, 0.38, 0.44) });
+    cy -= 13.5;
   }
 
-  certPage.drawLine({ start: { x: margin, y: 76 }, end: { x: 612 - margin, y: 76 }, thickness: 0.6, color: rgb(0.84, 0.87, 0.91) });
+  certPage.drawLine({ start: { x: margin, y: 74 }, end: { x: 612 - margin, y: 74 }, thickness: 0.6, color: rgb(0.84, 0.87, 0.91) });
   drawWrapped(
     certPage,
-    'Electronic Record & Signature Disclosure: The signer affirmatively adopted their electronic signature under applicable electronic signature laws (ESIGN Act / UETA / eIDAS). Any modification to this finalized PDF invalidates its recorded SHA-256 digest.',
-    { x: margin, y: 64, maxWidth: cw, font: fontRegular, size: 7.2, lineHeight: 10.5, color: rgb(0.42, 0.46, 0.52) },
+    'Electronic Record & Signature Disclosure: Each party affirmatively adopted their electronic signature under applicable electronic signature laws (ESIGN Act / UETA / eIDAS). Any modification to this finalized PDF invalidates its recorded SHA-256 digest.',
+    { x: margin, y: 63, maxWidth: cw, font: fontRegular, size: 7.1, lineHeight: 10.2, color: rgb(0.42, 0.46, 0.52) },
   );
 
   const sealedBytes = await doc.save();
   const documentHashSha256 = await sha256Hex(sealedBytes);
-  return { sealedBytes, documentHashSha256, originalHashSha256, contentHashSha256 };
+  return { sealedBytes, documentHashSha256, originalHashSha256, contentHashSha256, mergedPagesCount };
 }

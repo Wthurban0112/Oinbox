@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useParams } from 'react-router';
-import { CheckCircle2, Download, Eraser, Lock, PenTool, ShieldCheck, Type, XCircle } from 'lucide-react';
+import { Calendar, CheckCircle2, Clock, Download, Eraser, Lock, PenTool, ShieldCheck, Type, XCircle } from 'lucide-react';
 import { errorText, get, post } from '../../web/lib/api';
 import { Button } from '../../web/components/ui/button';
 import { Checkbox, Field, Input } from '../../web/components/ui/form';
@@ -119,6 +119,7 @@ export default function PublicSignPage() {
   const [submitError, setSubmitError] = useState('');
   const [pdfVersion, setPdfVersion] = useState(0);
   const [emailSent, setEmailSent] = useState(false);
+  const [awaitingNextName, setAwaitingNextName] = useState('');
 
   const loadRequest = async () => {
     setLoading(true);
@@ -126,19 +127,18 @@ export default function PublicSignPage() {
     try {
       const data = await get<PublicSigningRequest>(`/public/sign/${encodeURIComponent(signing_token)}`);
       setDoc(data);
-      setSignerName((prev) => prev || data.signerName);
-      setTypedSig((prev) => prev || data.signerName);
-      setTypedInitials((prev) => prev || initialsOf(data.signerName));
+      setSignerName((prev) => prev || data.currentSigner.signerName);
+      setTypedSig((prev) => prev || data.currentSigner.signerName);
+      setTypedInitials((prev) => prev || initialsOf(data.currentSigner.signerName));
 
-      // Pre-populate date fields with today's UTC date and name text fields with signerName
       const today = new Date().toISOString().slice(0, 10);
       setFieldValues((prev) => {
         const next = { ...prev };
         for (const f of data.fields) {
           if (next[f.id]?.value) continue;
           if (f.type === 'date') next[f.id] = { fieldId: f.id, value: today };
-          else if (f.type === 'text' && /name/i.test(f.label)) next[f.id] = { fieldId: f.id, value: data.signerName };
-          else if (f.type === 'initials') next[f.id] = { fieldId: f.id, mode: 'typed', value: initialsOf(data.signerName) };
+          else if (f.type === 'text' && /name|rep/i.test(f.label)) next[f.id] = { fieldId: f.id, value: data.currentSigner.signerName };
+          else if (f.type === 'initials') next[f.id] = { fieldId: f.id, mode: 'typed', value: initialsOf(data.currentSigner.signerName) };
         }
         return next;
       });
@@ -154,7 +154,6 @@ export default function PublicSignPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signing_token]);
 
-  // Keep signature fields synced when the signer draws or types their signature
   const activeSignatureValue = sigMode === 'drawn' ? drawnSig : typedSig.trim();
   useEffect(() => {
     if (!doc) return;
@@ -196,17 +195,20 @@ export default function PublicSignPage() {
             if (f.type === 'initials') return { fieldId: f.id, mode: 'typed', value: fieldValues[f.id]?.value || typedInitials || initialsOf(signerName) };
             return fieldValues[f.id] ?? { fieldId: f.id, value: '' };
           })
-        : [{ fieldId: 'signature', mode: sigMode, value: activeSignatureValue }];
+        : [{ fieldId: `${doc.currentSigner.role}-signature`, mode: sigMode, value: activeSignatureValue }];
 
     setSubmitting(true);
     setSubmitError('');
     try {
-      const res = await post<{ emailSent: boolean }>(`/public/sign/${encodeURIComponent(signing_token)}`, {
+      const res = await post<{ status: string; emailSent: boolean; nextSignerName?: string }>(`/public/sign/${encodeURIComponent(signing_token)}`, {
         signerName: signerName.trim(),
         submissions,
         consentAccepted: consent,
       });
       setEmailSent(res.emailSent);
+      if (res.status === 'awaiting_countersign') {
+        setAwaitingNextName(res.nextSignerName ?? 'the countersigner');
+      }
       setPdfVersion((v) => v + 1);
       await loadRequest();
     } catch (err) {
@@ -220,7 +222,7 @@ export default function PublicSignPage() {
     setDeclining(true);
     setSubmitError('');
     try {
-      await post(`/public/sign/${encodeURIComponent(signing_token)}/decline`, { reason: 'Declined by recipient' });
+      await post(`/public/sign/${encodeURIComponent(signing_token)}/decline`, { reason: 'Declined by signer' });
       await loadRequest();
     } catch (err) {
       setSubmitError(errorText(err));
@@ -253,7 +255,10 @@ export default function PublicSignPage() {
 
   const pdfSrc = `${doc.pdfUrl}?v=${pdfVersion}`;
   const isCompleted = doc.status === 'completed';
-  const canSign = doc.status === 'pending' || doc.status === 'viewed';
+  const isDeclined = doc.status === 'declined';
+  const isWaitingTurn = doc.currentSigner.status === 'waiting';
+  const hasCurrentSigned = doc.currentSigner.status === 'signed' && !isCompleted;
+  const canSign = !isCompleted && !isDeclined && (doc.currentSigner.status === 'pending' || doc.currentSigner.status === 'viewed');
   const textAndDateFields = doc.fields.filter((f) => f.type === 'text' || f.type === 'date');
   const hasInitialsField = doc.fields.some((f) => f.type === 'initials');
 
@@ -266,13 +271,13 @@ export default function PublicSignPage() {
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold">{doc.templateTitle}</div>
               <div className="text-xs text-muted">
-                DOC-{doc.id} · Sent by {doc.senderName} ({doc.senderEmail})
+                DOC-{doc.id} · {doc.currentSigner.role === 'sender' ? 'Party A (Countersigner)' : 'Party B (Recipient)'} · Sent by {doc.senderName}
               </div>
             </div>
           </div>
           <div className="flex items-center gap-2.5">
-            <StatusPill tone={isCompleted ? 'success' : doc.status === 'declined' ? 'danger' : 'warning'}>
-              {isCompleted ? 'Completed & Sealed' : doc.status === 'declined' ? 'Declined' : 'Awaiting Signature'}
+            <StatusPill tone={isCompleted ? 'success' : isDeclined ? 'danger' : hasCurrentSigned ? 'primary' : 'warning'}>
+              {isCompleted ? 'Completed & Sealed' : isDeclined ? 'Declined' : hasCurrentSigned ? 'Awaiting Countersignature' : isWaitingTurn ? 'Waiting Turn' : 'Awaiting Your Signature'}
             </StatusPill>
             <a
               href={`${doc.pdfUrl}?download=1&v=${pdfVersion}`}
@@ -285,25 +290,42 @@ export default function PublicSignPage() {
         </div>
       </header>
 
+      {/* Multi-party progress strip */}
+      {doc.signers.length > 1 && (
+        <div className="border-b border-border bg-surface-2/50 px-4 py-2 sm:px-6">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-muted">Two-Party Signing:</span>
+            {doc.signers.map((s, idx) => (
+              <span key={`${s.role}-${idx}`} className="inline-flex items-center gap-1.5">
+                {idx > 0 && <span className="text-faint">→</span>}
+                <Badge tone={s.status === 'signed' ? 'success' : s.status === 'pending' || s.status === 'viewed' ? 'warning' : 'neutral'}>
+                  {s.signingOrder}. {s.signerName} ({s.role === 'sender' ? 'Party A' : 'Party B'}) · {s.status}
+                </Badge>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div className="mx-auto grid max-w-6xl gap-5 p-4 sm:p-6 lg:grid-cols-[1fr_380px]">
-        {/* Interactive PDF canvas rendered by pdfjs-dist */}
         <Card className="overflow-hidden">
           <div className="border-b border-border px-4 py-2.5 text-xs font-medium text-muted">
             {isCompleted
               ? 'Sealed PDF (including appended Certificate of Completion & Audit Trail)'
-              : 'Review document below — fields update live as you fill or draw your signature'}
+              : 'Review document below — your assigned fields update live as you sign'}
           </div>
           <PdfCanvasViewer
             pdfUrl={pdfSrc}
             fields={doc.fields}
             mode={canSign ? 'sign' : 'view'}
             submissions={fieldValues}
+            priorFields={isCompleted ? [] : doc.priorFields}
+            priorSubmissions={isCompleted ? [] : doc.priorSubmissions}
             onFieldClickInSignMode={handleFieldClick}
             onTextChangeInSignMode={handleTextChange}
           />
         </Card>
 
-        {/* Signing controls / Sealed summary */}
         <div className="space-y-4">
           {isCompleted ? (
             <Card className="space-y-4 p-5">
@@ -315,32 +337,74 @@ export default function PublicSignPage() {
                   <h2 className="text-sm font-semibold">Document Signed &amp; Sealed</h2>
                   <p className="mt-0.5 text-xs text-muted">
                     {emailSent
-                      ? 'A copy of the sealed PDF with the SHA-256 Audit Certificate has been emailed to you and the sender.'
-                      : 'Your signature and Certificate of Completion are permanently sealed into the PDF.'}
+                      ? 'The sealed PDF with SHA-256 Audit Certificate has been emailed to all signing parties.'
+                      : 'All signatures and the SHA-256 Certificate of Completion are permanently sealed into the PDF.'}
                   </p>
                 </div>
               </div>
+              {doc.postSignMessage && <Alert tone="neutral">{doc.postSignMessage}</Alert>}
+              {doc.postSignAttachmentName && (
+                <div className="text-xs text-muted">
+                  Post-signing packet: <strong>{doc.postSignAttachmentName}</strong>{' '}
+                  ({doc.postSignDeliveryMode === 'merge_into_pdf' ? 'merged into sealed PDF' : 'attached to your completion email'}).
+                </div>
+              )}
               {doc.documentHashSha256 && (
                 <div className="rounded-lg border border-border bg-surface-2/60 p-3 text-xs">
                   <div className="font-medium text-muted">Finalized PDF SHA-256</div>
                   <div className="mt-1 break-all font-mono text-[11px] text-fg">{doc.documentHashSha256}</div>
                 </div>
               )}
-              <a
-                href={`${doc.pdfUrl}?download=1&v=${pdfVersion}`}
-                className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white shadow-card hover:opacity-90"
-              >
-                <Download className="h-4 w-4" />
-                Download Sealed PDF &amp; Certificate
-              </a>
+              <div className="flex flex-col gap-2">
+                <a
+                  href={`${doc.pdfUrl}?download=1&v=${pdfVersion}`}
+                  className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-white shadow-card hover:opacity-90"
+                >
+                  <Download className="h-4 w-4" />
+                  Download Sealed PDF &amp; Certificate
+                </a>
+                {doc.postSignBookingUrl && (
+                  <a
+                    href={doc.postSignBookingUrl}
+                    className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-primary bg-primary-soft px-4 text-sm font-medium text-primary-text hover:opacity-90"
+                  >
+                    <Calendar className="h-4 w-4" />
+                    Schedule Your Kickoff Call
+                  </a>
+                )}
+              </div>
+            </Card>
+          ) : hasCurrentSigned ? (
+            <Card className="space-y-3 p-5">
+              <div className="flex items-start gap-3">
+                <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary-soft text-primary-text">
+                  <Clock className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold">Signature Recorded — Awaiting Countersignature</h2>
+                  <p className="mt-1 text-xs text-muted">
+                    Thank you, <strong>{doc.currentSigner.signerName}</strong>! We have notified{' '}
+                    <strong>{awaitingNextName || doc.signers.find((s) => s.status !== 'signed')?.signerName || 'the next party'}</strong> to countersign.
+                    Once all parties sign, everyone will receive the final sealed PDF{doc.postSignAttachmentName ? ` and ${doc.postSignAttachmentName}` : ''} by email.
+                  </p>
+                </div>
+              </div>
+            </Card>
+          ) : isWaitingTurn ? (
+            <Card className="p-5">
+              <Alert tone="warning" title="Waiting for previous party">
+                This is a sequential two-party agreement. You will receive an email automatically as soon as the first party signs.
+              </Alert>
             </Card>
           ) : canSign ? (
             <Card className="p-5">
               <form onSubmit={handleAdoptAndSign} className="space-y-4">
                 <div>
-                  <h2 className="text-base font-semibold">Review &amp; Sign</h2>
+                  <h2 className="text-base font-semibold">
+                    {doc.currentSigner.role === 'sender' ? 'Countersign & Seal' : 'Review & Sign'}
+                  </h2>
                   <p className="mt-0.5 text-xs text-muted">
-                    Recipient: <strong>{doc.signerName}</strong> ({doc.signerEmail})
+                    Signing as <strong>{doc.currentSigner.signerName}</strong> ({doc.currentSigner.signerEmail})
                   </p>
                 </div>
 
@@ -411,7 +475,7 @@ export default function PublicSignPage() {
                 />
 
                 <Button type="submit" variant="primary" className="w-full" loading={submitting} disabled={!consent}>
-                  Adopt &amp; Sign
+                  {doc.currentSigner.role === 'sender' && doc.signers.some((s) => s.status === 'signed') ? 'Adopt, Countersign & Seal' : 'Adopt & Sign'}
                 </Button>
 
                 <div className="flex items-center justify-between pt-1">
@@ -438,7 +502,6 @@ export default function PublicSignPage() {
             </Card>
           )}
 
-          {/* Audit trail */}
           <Card className="p-4">
             <div className="mb-3 flex items-center justify-between">
               <span className="flex items-center gap-1.5 text-xs font-semibold">
@@ -458,6 +521,7 @@ export default function PublicSignPage() {
                     {ev.actorName} ({ev.actorEmail})
                   </div>
                   {ev.ipAddress && <div className="font-mono text-[10.5px] text-faint">IP: {ev.ipAddress}</div>}
+                  {ev.note && <div className="text-muted">{ev.note}</div>}
                 </div>
               ))}
             </div>
