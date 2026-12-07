@@ -32,6 +32,8 @@ No per-seat fees, no servers to run, no vendor holding your mail.
 - [Who it's for](#who-its-for)
 - [Features](#features)
 - [AI Assistant](#ai-assistant)
+- [Calendar & Booking](#calendar--booking)
+- [Contracts & E-Sign](#contracts--e-sign)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Deploy](#deploy)
@@ -87,11 +89,22 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 - Domain health checks with one-click repair. DNS records (SPF, DKIM, DMARC) are written for you.
 - A sender logo per domain ([BIMI](https://bimigroup.org/)): upload a square SVG and OpenInbox hosts it and writes the `default._bimi` record.
 
-**AI Assistant (Workers AI)**
-- Collapsible AI side panel to summarize threads, search your own mailboxes, and generate or refine reply drafts.
+**AI Assistant (Workers AI + Multi-Provider)**
+- Collapsible AI side panel to summarize threads, search your own mailboxes, check calendar availability/booking links, draft NDA signing links, and generate or refine reply drafts.
+- Built-in Cloudflare Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) plus OpenAI, Anthropic, Google Gemini, OpenRouter, or any custom OpenAI-compatible API with preset model dropdowns, fallback ordering, and usage meters.
 - Optional per-mailbox inbound auto-drafting (`off` by default) with custom per-mailbox AI instructions.
 - Draft-only by design: replies are saved into **Drafts** for human review and never sent automatically.
 - Prompt-injection scanning on inbound mail and strict multi-tenant isolation across users and mailboxes.
+
+**Calendar & Booking (Cal.com-style)**
+- Native serverless scheduling tab (**Calendar & Booking**) to configure weekly working hours, IANA timezone, and Event Types tied to your business mailboxes.
+- Public `/book/:username/:slug` booking pages with automatic guest timezone detection, live conflict-free slot calculation, and self-service `/book/cancel/:cancel_token` cancellation pages.
+- Pure TypeScript RFC 5545 `.ics` calendar invites emailed automatically to both host and guest on confirmation and cancellation.
+
+**Contracts & E-Sign (DocuSeal-style)**
+- Native **Contracts & E-Sign** tab with a browser-based `pdfjs-dist` visual PDF field editor (click and drag **Signature**, **Initials**, **Date**, and **Text** fields onto exact page coordinates).
+- Public mobile-friendly `/sign/:signing_token` portal with draw/type signature pad, `viewed` IP/User-Agent tracking, and **"Adopt & Sign"** sealing.
+- Server-side `pdf-lib` coordinate stamping, appended **Certificate of Completion & Audit Trail** page, finalized **SHA-256** digest via Web Crypto, R2 `DOCS_BUCKET` storage (with automatic ≤1.5 MB D1 fallback), and automatic sealed PDF emails to both parties.
 
 **Security**
 - HTML mail is sanitized and sandboxed, and remote images are blocked until you allow them.
@@ -136,30 +149,66 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 | Part | What it does |
 | --- | --- |
 | **Cloudflare Email Routing** | Receives mail for your domains and hands it to the Worker |
-| **One Worker** | Runs the web app, the API, inbound mail handling and scheduled jobs |
-| **One D1 database** | Stores mailboxes, messages, users and settings |
-| **Cloudflare Workers AI** | Powers the collapsible AI side panel and optional per-mailbox inbound auto-drafting |
-| **A sending provider** | Delivers outgoing mail (Resend, Brevo, Mailjet, Cloudflare or SMTP), with fallback between them |
-| **R2 (optional)** | Keeps large attachments |
+| **One Worker** | Runs the web app, mail/booking/e-sign APIs, inbound mail handling, `pdf-lib` PDF sealing, and scheduled jobs |
+| **One D1 database** | Stores mailboxes, messages, users, availability/bookings, contract templates/audit trails, and settings (self-initializing on first request) |
+| **Cloudflare Workers AI** | Powers the collapsible AI side panel and optional per-mailbox inbound auto-drafting (with optional external AI providers) |
+| **A sending provider** | Delivers outgoing mail, `.ics` booking confirmations, and sealed PDF contracts (Resend, Brevo, Mailjet, Cloudflare or SMTP), with fallback between them |
+| **R2 (`DOCS_BUCKET` / optional)** | Stores PDF contract templates & sealed e-signatures (with automatic ≤1.5 MB D1 fallback if unbound), plus optional large email attachments |
 
 ## AI Assistant
 
-This fork infuses AI email assistant capabilities inspired by [cloudflare/agentic-inbox](https://github.com/cloudflare/agentic-inbox) directly into OpenInbox's D1 database, multi-user authentication, and UI—with **no extra secrets or manual CLI migrations required**.
+This fork infuses AI email assistant capabilities inspired by [cloudflare/agentic-inbox](https://github.com/cloudflare/agentic-inbox) directly into OpenInbox's D1 database, multi-user authentication, scheduling, e-signatures, and UI—with **no extra secrets or manual CLI migrations required**.
 
 ### Capabilities
 
 - **Collapsible AI Side Panel:** Open the **✨** button next to the search bar or in any thread toolbar to:
   - Summarize the active conversation and extract action items.
   - Search across your own accessible mailboxes with clickable thread results.
+  - Inspect upcoming meetings and open slots (`get_upcoming_bookings`, `get_booking_links`) and drop your live `/book/:username/:slug` link straight into a reply draft.
+  - List contract templates (`list_signature_templates`) and generate personalized `/sign/:signing_token` NDA/contract links (`create_signature_request`) inserted directly into a reply draft.
   - Generate or refine reply drafts and open them straight into the composer.
 - **Opt-In Inbound Auto-Drafting:** Configure per mailbox in **Account menu → Mail settings → AI Assistant** (`/settings/ai-assistant`) or from the **Admin Dashboard** (**Admin → Inboxes → `<inbox>`**):
   - **Auto-draft incoming replies** (`ai_auto_draft_enabled`, default `false`) so Workers AI neurons are only spent on mailboxes you choose.
   - **Custom AI instructions** (`custom_ai_prompt`) for per-mailbox tone, business hours, FAQs, and sign-off rules.
 - **Safety & Multi-Tenant Isolation:**
-  - **Draft-only:** Auto-drafts and assistant drafts are saved to OpenInbox's `Drafts` for human review and are never sent automatically.
+  - **Draft-only:** Auto-drafts and assistant drafts (including booking & NDA signing replies) are saved to OpenInbox's `Drafts` for human review and are never sent automatically.
   - **Prompt-injection protection:** Inbound mail is scanned fail-closed before auto-drafting; bulk mail, mailing lists, and `no-reply` addresses are skipped automatically.
-  - **Strict access control:** Every AI route and tool call verifies the signed-in user's session and filters strictly by `mailbox_members`.
-- **Multi-Provider AI Integrations & Usage Tracking:** Works out of the box with Cloudflare Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`)—or connect **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, or any **Custom OpenAI-compatible API** in **Admin → Integrations → AI providers**, with encrypted API keys, fallback order, optional daily/monthly request caps, and live request + token usage meters. You can also override the built-in Workers AI model from **Admin → Settings → AI Assistant** (or the optional `AI_MODEL` Worker variable).
+  - **Strict access control:** Every AI route and tool call verifies the signed-in user's session and filters strictly by `user_id` and `mailbox_members`.
+- **Multi-Provider AI Integrations & Usage Tracking:** Works out of the box with Cloudflare Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`)—or connect **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, or any **Custom OpenAI-compatible API** in **Admin → Integrations → AI providers**, with preset model dropdowns (plus custom model IDs), encrypted API keys, fallback order, optional daily/monthly request caps, and live request + token usage meters. You can also change the built-in Workers AI model from **Admin → Settings → AI Assistant** (or the optional `AI_MODEL` Worker variable).
+
+## Calendar & Booking
+
+A native, Cal.com-style scheduling module (`src/booking/*`) running 100% serverlessly on Cloudflare Workers + D1—with zero external servers and self-initializing D1 tables (`booking_event_types`, `booking_availability`, `bookings`).
+
+- **Dashboard ("Calendar & Booking" tab — `/calendar`):**
+  - Configure weekly working hours (Sun–Sat) and your IANA timezone once across all event types.
+  - Create, toggle, and edit Event Types (e.g., *30-Min Intro Call*) tied to any of your business mailboxes, with duration (`15–120 min`), location type (**Video / Custom Link**, **Phone Call**, **In-Person**), and one-click **Copy Booking Link**.
+  - View upcoming and past/cancelled bookings with `.ics` downloads and one-click host cancellation.
+- **Public Booking & Cancellation Pages (no login required):**
+  - `/book/:username/:slug` automatically detects the visitor's browser timezone (with a timezone dropdown override), computes real-time open slots against `booking_availability` and confirmed `bookings` (preventing double-booking), and collects Guest Name, Email, and Notes.
+  - `/book/cancel/:cancel_token` lets guests cancel cleanly and immediately frees up the slot.
+- **Native `.ics` Calendar Invites:**
+  - Pure TypeScript RFC 5545 `.ics` files (`METHOD:REQUEST` on confirm, `METHOD:CANCEL` on cancel) are attached and emailed automatically to both the host's business mailbox and the guest using OpenInbox's outbound mailer, including the cancellation link.
+- **AI Side Panel Integration:**
+  - Strictly scoped to the signed-in `user_id`, the AI tools `get_booking_links` and `get_upcoming_bookings` let you ask *"Draft a reply with my open slots and booking link"* right inside any Mail thread.
+
+## Contracts & E-Sign
+
+A native, DocuSeal-style PDF e-signature and cryptographic sealing module (`src/esign/*`) built with pure-JS edge libraries (`pdf-lib` on the Worker, `pdfjs-dist` in the browser, Web Crypto SHA-256) and self-initializing D1 tables (`signature_templates`, `signature_requests`, `signature_file_chunks`).
+
+- **Dashboard ("Contracts & E-Sign" tab — `/esign`):**
+  - **Visual Template Field Editor:** Upload any PDF (Mutual NDA, Service Agreement, etc.) or generate a ready-to-use **Starter Mutual NDA**, render every page in the browser via `pdfjs-dist`, and click/drag to place **Signature**, **Initials**, **Date**, and **Text** fields onto exact page coordinates.
+  - **Send & Track Requests:** Create signing requests from a template and business mailbox, copy `/sign/:signing_token` links, monitor live statuses (`pending`, `viewed`, `completed`, `declined`), inspect chronological audit logs + SHA-256 hashes, and download finalized sealed PDFs.
+- **Public Signing Portal (`/sign/:signing_token` — no login required):**
+  - Mobile-friendly signing room matching OpenInbox's light/dark theme.
+  - Automatically records `viewed_at`, `CF-Connecting-IP`, and browser `User-Agent` on first open.
+  - Recipients draw a signature on an HTML5 `<canvas>` or type a stylized signature, fill required Date/Text/Initials fields live over the rendered PDF, consent electronically, and click **"Adopt & Sign"** (or **Decline**).
+- **Server-Side PDF Sealing, SHA-256 Audit Certificate & R2 Storage:**
+  - Embeds PNG drawn signatures/initials and text/date values onto the exact placed coordinates using `pdf-lib`.
+  - Appends a formal **Certificate of Completion & Audit Trail** page listing Document ID, Title, Signer & Sender, UTC timestamps (`Created`, `Viewed`, `Signed`), Signer IP, User-Agent, and cryptographic digests, then computes the finalized PDF's **SHA-256 hash** via `crypto.subtle.digest('SHA-256', ...)`.
+  - Stores PDFs in Cloudflare R2 (`DOCS_BUCKET` → `openinbox-documents`) with an automatic chunked D1 fallback (up to 1.5 MB) if `DOCS_BUCKET` is not bound yet, and emails the sealed PDF attached to both the sender's business mailbox and the signer.
+- **AI Side Panel Integration:**
+  - Strictly scoped to the signed-in `user_id`, the AI tools `list_signature_templates` and `create_signature_request` let you ask *"Draft an NDA reply for this lead"* to generate a personalized `/sign/:signing_token` link and insert it straight into your reply draft.
 
 ## Deploy
 
@@ -297,7 +346,9 @@ git push -u origin HEAD
 These are planned or in progress and are **not available yet**:
 
 - [ ] **Inbox API:** a REST API with per-user API keys to list, read, search and send mail, so apps, scripts and automations can use your mailboxes.
-- [x] **AI email writing** with [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/): collapsible side panel to summarize threads, search mailboxes, and draft/refine replies, plus opt-in per-mailbox inbound auto-drafting.
+- [x] **AI email assistant** with [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) & multi-provider support: collapsible side panel to summarize threads, search mailboxes, draft/refine replies, check availability, and generate NDA signing links, plus opt-in per-mailbox inbound auto-drafting.
+- [x] **Calendar & Booking:** native Cal.com-style weekly availability, public `/book/:username/:slug` booking pages, automatic `.ics` invites, and AI scheduling tools.
+- [x] **Contracts & E-Sign:** native DocuSeal-style PDF template field editor (`pdfjs-dist`), public `/sign/:signing_token` portal, `pdf-lib` sealing with SHA-256 Certificate of Completion, R2 storage + D1 fallback, and AI contract drafting tools.
 - [ ] **Webhooks** for incoming mail.
 
 Ideas and pull requests for any of these are welcome.
