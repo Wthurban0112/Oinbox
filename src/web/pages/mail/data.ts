@@ -14,13 +14,13 @@ interface Page {
   nextCursor: string | null;
 }
 
-export function useThreads(mailbox: string, view: string, q: string) {
+export function useThreads(mailbox: string, view: string, q: string, unreadOnly = false) {
   return useInfiniteQuery({
-    queryKey: ['threads', mailbox, view, q],
+    queryKey: ['threads', mailbox, view, q, unreadOnly ? 'unread' : 'all'],
     queryFn: ({ pageParam }) =>
       view === 'search'
         ? get<{ threads: ThreadSummary[] }>(`/search?mailbox=${mailbox}&q=${encodeURIComponent(q)}`).then((r) => ({ threads: r.threads, nextCursor: null }) as Page)
-        : get<Page>(`/threads?mailbox=${mailbox}&${viewQuery(view)}${pageParam ? `&cursor=${pageParam}` : ''}`),
+        : get<Page>(`/threads?mailbox=${mailbox}&${viewQuery(view)}${unreadOnly ? '&unread=1' : ''}${pageParam ? `&cursor=${pageParam}` : ''}`),
     initialPageParam: '',
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: view !== 'search' || q.trim().length > 0,
@@ -70,10 +70,10 @@ export function useThreadActions() {
 }
 
 // How many conversations a whole view holds. Only asked for once everything loaded is selected.
-export function useViewCount(mailbox: string, view: string, enabled: boolean) {
+export function useViewCount(mailbox: string, view: string, enabled: boolean, unreadOnly = false) {
   return useQuery({
-    queryKey: ['threads-count', mailbox, view],
-    queryFn: () => get<{ count: number; capped: boolean }>(`/threads/count?mailbox=${mailbox}&${viewQuery(view)}`),
+    queryKey: ['threads-count', mailbox, view, unreadOnly ? 'unread' : 'all'],
+    queryFn: () => get<{ count: number; capped: boolean }>(`/threads/count?mailbox=${mailbox}&${viewQuery(view)}${unreadOnly ? '&unread=1' : ''}`),
     enabled,
     staleTime: 30_000,
   });

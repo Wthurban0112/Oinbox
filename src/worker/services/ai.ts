@@ -35,6 +35,7 @@ import {
 } from './ai-providers';
 import { getBookingLinksForAi, getUpcomingBookingsForAi } from '../../booking/worker/service';
 import { createSignatureRequestForAi, listSignatureTemplatesForAi } from '../../esign/worker/service';
+import { buildAiBusinessContext } from '../../knowledge/service';
 
 export { DEFAULT_AI_MODEL, activeAiStatus };
 export const INJECTION_SCANNER_MODEL = '@cf/meta/llama-3.1-8b-instruct-fp8';
@@ -280,7 +281,12 @@ export async function maybeAutoDraft(
   const toAddr = inbound.parsed.replyTo ?? inbound.parsed.from;
   const subject = replySubjectFor(inbound.parsed.subject);
 
-  const systemPrompt = appendCustomPrompt(BASE_DRAFT_RULES, mailbox.customPrompt);
+  const businessContext = await buildAiBusinessContext(db, {
+    mailboxId: mailbox.id,
+    contactEmail: toAddr.address,
+    queryText: `${inbound.parsed.subject}\n${incomingText}`,
+  });
+  const systemPrompt = appendCustomPrompt(BASE_DRAFT_RULES, mailbox.customPrompt) + businessContext;
   const userPrompt = [
     `You are drafting a reply from ${from.displayName ? `${from.displayName} <${from.address}>` : from.address} to ${toAddr.name ? `${toAddr.name} <${toAddr.address}>` : toAddr.address}.`,
     '',
@@ -467,6 +473,25 @@ async function saveOrUpdateThreadReplyDraft(
   };
 }
 
+function findExternalContactEmail(
+  messages: Array<{ direction: 'in' | 'out'; status: string; from: Address; to: Address[]; replyTo?: Address | null }>,
+  mailboxAddress: string,
+): string | null {
+  const own = normalizeAddress(mailboxAddress);
+  const nonDrafts = messages.filter((m) => m.status !== 'draft');
+  const latestIn = [...nonDrafts].reverse().find((m) => m.direction === 'in');
+  if (latestIn) {
+    const candidate = (latestIn.replyTo ?? latestIn.from).address;
+    if (candidate && normalizeAddress(candidate) !== own) return normalizeAddress(candidate);
+  }
+  for (const m of [...nonDrafts].reverse()) {
+    for (const addr of [m.from, ...m.to]) {
+      if (addr?.address && normalizeAddress(addr.address) !== own) return normalizeAddress(addr.address);
+    }
+  }
+  return null;
+}
+
 export async function draftThreadReply(
   env: Env,
   user: SessionUser,
@@ -484,7 +509,14 @@ export async function draftThreadReply(
     existingDraftText = existing.text || (existing.html ? htmlToText(existing.html) : '');
   }
 
-  const systemPrompt = appendCustomPrompt(BASE_DRAFT_RULES, mailbox.custom_ai_prompt);
+  const contactEmail = findExternalContactEmail(detail.messages, mailbox.address);
+  const businessContext = await buildAiBusinessContext(env.DB, {
+    mailboxId: access.mailboxId,
+    userId: user.id,
+    contactEmail,
+    queryText: [detail.thread.subject, transcript.slice(-2500), opts.instructions ?? ''].join('\n'),
+  });
+  const systemPrompt = appendCustomPrompt(BASE_DRAFT_RULES, mailbox.custom_ai_prompt) + businessContext;
   const lines = [
     `Mailbox owner: ${mailbox.display_name ? `${mailbox.display_name} <${mailbox.address}>` : mailbox.address}`,
     '',
@@ -694,6 +726,9 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
 
   let allowedMailboxIds: number[];
   let customPrompt = '';
+  let effectiveMailboxId: number | null = input.mailboxId ?? null;
+  let activeContactEmail: string | null = null;
+  let activeQueryContext = '';
 
   if (input.mailboxId) {
     await assertMailbox(env.DB, user, input.mailboxId);
@@ -708,18 +743,30 @@ export async function chatWithAssistant(env: Env, user: SessionUser, input: AiCh
   if (input.threadId) {
     const tAccess = await assertThread(env.DB, user, input.threadId);
     const [detail, box] = await Promise.all([getThread(env.DB, tAccess.threadId), getMailbox(env.DB, tAccess.mailboxId)]);
+    effectiveMailboxId = tAccess.mailboxId;
+    activeContactEmail = findExternalContactEmail(detail.messages, box.address);
     if (!customPrompt && box.custom_ai_prompt) customPrompt = box.custom_ai_prompt;
     const existingDrafts = detail.messages
       .filter((m) => m.status === 'draft')
       .map((d) => `Draft #${d.id} (subject: "${d.subject}"):\n${(d.text || (d.html ? htmlToText(d.html) : '')).slice(0, 1200)}`);
+    const formattedThread = formatThreadForPrompt(detail.thread.subject, detail.messages, 2000);
+    activeQueryContext = `${detail.thread.subject}\n${formattedThread.slice(-2000)}`;
     activeThreadBlock = [
       `\n\nActive thread currently open in the UI (threadId=${detail.thread.id}, mailbox=${box.address}, canSend=${tAccess.canSend}):`,
-      formatThreadForPrompt(detail.thread.subject, detail.messages, 2000),
+      formattedThread,
       existingDrafts.length ? `\nExisting drafts in this thread:\n${existingDrafts.join('\n\n')}` : '',
     ].join('\n');
   }
 
-  const systemContent = appendCustomPrompt(ASSISTANT_SYSTEM_PROMPT, customPrompt) + activeThreadBlock;
+  const latestUserMsg = [...input.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const businessContext = await buildAiBusinessContext(env.DB, {
+    mailboxId: effectiveMailboxId ?? (allowedMailboxIds.length === 1 ? allowedMailboxIds[0] : null),
+    userId: user.id,
+    contactEmail: activeContactEmail,
+    queryText: `${latestUserMsg}\n${activeQueryContext}`,
+  });
+
+  const systemContent = appendCustomPrompt(ASSISTANT_SYSTEM_PROMPT, customPrompt) + businessContext + activeThreadBlock;
   const conversation: ChatMessage[] = [
     { role: 'system', content: systemContent },
     ...input.messages.map((m) => ({ role: m.role, content: m.content })),

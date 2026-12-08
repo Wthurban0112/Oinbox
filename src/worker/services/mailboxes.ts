@@ -18,6 +18,8 @@ export interface MailboxRow {
   ai_auto_draft_enabled?: number;
   proactive_followup_enabled?: number;
   custom_ai_prompt?: string;
+  brand_label?: string | null;
+  brand_color?: string | null;
   state: number;
   created_at: number;
 }
@@ -198,12 +200,22 @@ export async function updateMailbox(
     aiAutoDraftEnabled?: boolean;
     proactiveFollowupEnabled?: boolean;
     customAiPrompt?: string;
+    brandLabel?: string | null;
+    brandColor?: string;
   },
 ): Promise<void> {
   const m = await getMailbox(db, id);
+  const nextBrandLabel =
+    patch.brandLabel === undefined
+      ? (m.brand_label ?? null)
+      : (patch.brandLabel?.trim().slice(0, 40) || null);
+  const nextBrandColor =
+    patch.brandColor === undefined
+      ? (m.brand_color || '#3b82f6')
+      : (/^#[0-9a-fA-F]{6}$/.test(patch.brandColor.trim()) ? patch.brandColor.trim().toLowerCase() : (m.brand_color || '#3b82f6'));
   await run(
     db,
-    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, proactive_followup_enabled = ?, custom_ai_prompt = ? WHERE id = ?',
+    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, proactive_followup_enabled = ?, custom_ai_prompt = ?, brand_label = ?, brand_color = ? WHERE id = ?',
     patch.displayName?.trim() ?? m.display_name,
     patch.kind ?? m.kind,
     patch.signature === undefined ? m.signature : await sanitizeSignature(patch.signature),
@@ -212,6 +224,8 @@ export async function updateMailbox(
     patch.aiAutoDraftEnabled === undefined ? (m.ai_auto_draft_enabled ?? 0) : patch.aiAutoDraftEnabled ? 1 : 0,
     patch.proactiveFollowupEnabled === undefined ? (m.proactive_followup_enabled ?? 0) : patch.proactiveFollowupEnabled ? 1 : 0,
     patch.customAiPrompt === undefined ? (m.custom_ai_prompt ?? '') : patch.customAiPrompt.trim().slice(0, 8000),
+    nextBrandLabel,
+    nextBrandColor,
     id,
   );
 }
@@ -224,6 +238,8 @@ export function mailboxSettings(m: MailboxRow) {
     aiAutoDraftEnabled: !!m.ai_auto_draft_enabled,
     proactiveFollowupEnabled: !!m.proactive_followup_enabled,
     customAiPrompt: m.custom_ai_prompt ?? '',
+    brandLabel: m.brand_label ?? '',
+    brandColor: m.brand_color || '#3b82f6',
   };
 }
 

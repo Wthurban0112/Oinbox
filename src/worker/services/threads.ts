@@ -88,6 +88,7 @@ export interface ListParams {
   view: Folder | 'label' | 'scheduled' | 'assigned';
   labelId?: number;
   userId?: number;
+  unreadOnly?: boolean;
   cursor?: string | null;
   limit?: number;
 }
@@ -148,7 +149,7 @@ export async function countView(db: D1Database, p: ListParams, cap = 10_000): Pr
     const r = await first<{ n: number }>(
       db,
       `SELECT COUNT(*) AS n FROM (SELECT 1 FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
-        WHERE tl.label_id = ? AND t.mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND t.folder != 'trash' LIMIT ?)`,
+        WHERE tl.label_id = ? AND t.mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND t.folder != 'trash' ${p.unreadOnly ? 'AND t.unread_count > 0' : ''} LIMIT ?)`,
       p.labelId,
       ...p.mailboxIds,
       cap + 1,
@@ -158,10 +159,11 @@ export async function countView(db: D1Database, p: ListParams, cap = 10_000): Pr
     throw badRequest('This view cannot be counted.');
   } else {
     const { where } = p.view === 'assigned' ? { where: "assigned_to = ? AND folder != 'trash'" } : viewSql(p.view);
+    const unreadSql = p.unreadOnly ? 'AND unread_count > 0' : '';
     const parts: string[] = [];
     const params: (number | string)[] = [];
     for (const m of p.mailboxIds) {
-      parts.push(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM threads WHERE mailbox_id = ? AND ${where} LIMIT ?)`);
+      parts.push(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM threads WHERE mailbox_id = ? AND ${where} ${unreadSql} LIMIT ?)`);
       params.push(m);
       if (p.view === 'assigned') params.push(p.userId ?? 0);
       params.push(cap + 1);
@@ -187,7 +189,7 @@ async function viewPage<T extends Pick<ThreadRow, 'id' | 'last_message_at' | 'la
     rows = await all<T>(
       db,
       `SELECT ${columns.split(', ').map((c) => `t.${c}`).join(', ')} FROM thread_labels tl JOIN threads t ON t.id = tl.thread_id
-        WHERE tl.label_id = ? AND t.mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND t.folder != 'trash'
+        WHERE tl.label_id = ? AND t.mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND t.folder != 'trash' ${p.unreadOnly ? 'AND t.unread_count > 0' : ''}
           ${cursor ? 'AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.id < ?))' : ''}
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
       p.labelId,
@@ -206,12 +208,13 @@ async function viewPage<T extends Pick<ThreadRow, 'id' | 'last_message_at' | 'la
       : [];
   } else {
     const { where, sort } = p.view === 'assigned' ? { where: "assigned_to = ? AND folder != 'trash'", sort: 'last_message_at' } : viewSql(p.view);
+    const unreadSql = p.unreadOnly ? 'AND unread_count > 0' : '';
     // One indexed subquery per mailbox, merged: each reads at most one page.
     const parts: string[] = [];
     const params: (number | string)[] = [];
     for (const m of p.mailboxIds) {
       parts.push(
-        `SELECT * FROM (SELECT ${columns} FROM threads WHERE mailbox_id = ? AND ${where}
+        `SELECT * FROM (SELECT ${columns} FROM threads WHERE mailbox_id = ? AND ${where} ${unreadSql}
           ${cursor ? `AND (${sort} < ? OR (${sort} = ? AND id < ?))` : ''} ORDER BY ${sort} DESC, id DESC LIMIT ?)`,
       );
       params.push(m);

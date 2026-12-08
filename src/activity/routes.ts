@@ -20,6 +20,9 @@ interface ActivityRow {
   id: string;
   user_id: string;
   mailbox_id: string | null;
+  mailbox_address: string | null;
+  brand_label: string | null;
+  brand_color: string | null;
   event_type: ActivityEventType;
   title: string;
   description: string;
@@ -33,6 +36,9 @@ function toActivityItem(r: ActivityRow): ActivityLogItem {
     id: r.id,
     userId: r.user_id,
     mailboxId: r.mailbox_id,
+    mailboxAddress: r.mailbox_address,
+    brandLabel: r.brand_label,
+    brandColor: r.brand_color,
     eventType: r.event_type,
     title: r.title,
     description: r.description,
@@ -41,6 +47,13 @@ function toActivityItem(r: ActivityRow): ActivityLogItem {
     createdAt: r.created_at,
   };
 }
+
+const SELECT_ACTIVITY = `
+  SELECT a.id, a.user_id, a.mailbox_id, m.address AS mailbox_address, m.brand_label, m.brand_color,
+         a.event_type, a.title, a.description, a.action_url, a.is_read, a.created_at
+    FROM activity_logs a
+    LEFT JOIN mailboxes m ON CAST(m.id AS TEXT) = a.mailbox_id
+`;
 
 export const activityRoutes = new Hono<AppBindings>();
 
@@ -59,10 +72,9 @@ activityRoutes.get('/activity', async (c) => {
     filterTypes
       ? all<ActivityRow>(
           c.env.DB,
-          `SELECT id, user_id, mailbox_id, event_type, title, description, action_url, is_read, created_at
-             FROM activity_logs
-            WHERE user_id = ? AND event_type IN (${placeholders(filterTypes.length)})
-            ORDER BY created_at DESC
+          `${SELECT_ACTIVITY}
+            WHERE a.user_id = ? AND a.event_type IN (${placeholders(filterTypes.length)})
+            ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
           ...filterTypes,
@@ -70,10 +82,9 @@ activityRoutes.get('/activity', async (c) => {
         )
       : all<ActivityRow>(
           c.env.DB,
-          `SELECT id, user_id, mailbox_id, event_type, title, description, action_url, is_read, created_at
-             FROM activity_logs
-            WHERE user_id = ?
-            ORDER BY created_at DESC
+          `${SELECT_ACTIVITY}
+            WHERE a.user_id = ?
+            ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
           limit,
@@ -100,10 +111,9 @@ activityRoutes.get('/activity/unread', async (c) => {
     since
       ? all<ActivityRow>(
           c.env.DB,
-          `SELECT id, user_id, mailbox_id, event_type, title, description, action_url, is_read, created_at
-             FROM activity_logs
-            WHERE user_id = ? AND is_read = 0 AND created_at > ?
-            ORDER BY created_at DESC
+          `${SELECT_ACTIVITY}
+            WHERE a.user_id = ? AND a.is_read = 0 AND a.created_at > ?
+            ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
           since,
@@ -111,10 +121,9 @@ activityRoutes.get('/activity/unread', async (c) => {
         )
       : all<ActivityRow>(
           c.env.DB,
-          `SELECT id, user_id, mailbox_id, event_type, title, description, action_url, is_read, created_at
-             FROM activity_logs
-            WHERE user_id = ? AND is_read = 0
-            ORDER BY created_at DESC
+          `${SELECT_ACTIVITY}
+            WHERE a.user_id = ? AND a.is_read = 0
+            ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
           limit,

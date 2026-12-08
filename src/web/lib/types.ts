@@ -40,6 +40,8 @@ export interface Mailbox {
   signature: string;
   aiAutoDraftEnabled?: boolean;
   proactiveFollowupEnabled?: boolean;
+  brandLabel?: string;
+  brandColor?: string;
   state: number;
   addresses: { id: number; address: string; isPrimary: boolean; displayName: string | null }[];
   labels: Label[];

@@ -11,6 +11,7 @@ import { ConfirmDialog, Menu, MenuItem, MenuLabel, MenuSeparator } from '../../c
 import { labelChip } from './labels';
 import { PickTimeDialog } from './PickTimeDialog';
 import { useThreadActions, useThreads, type Action, type ActionOpts, type BulkProgress } from './data';
+import { BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 
 const OPERATORS: [string, string][] = [
   ['from:', 'Sender name or address'],
@@ -32,6 +33,8 @@ export function ThreadList({
   mailbox,
   view,
   query,
+  unreadOnly = false,
+  onToggleUnread,
   mailboxes,
   activeId,
   focusIndex,
@@ -54,6 +57,8 @@ export function ThreadList({
   mailbox: string;
   view: string;
   query: string;
+  unreadOnly?: boolean;
+  onToggleUnread?: () => void;
   mailboxes: Mailbox[];
   activeId: number | null;
   focusIndex: number;
@@ -73,7 +78,7 @@ export function ThreadList({
   aiOpen?: boolean;
   onToggleAi?: () => void;
 }) {
-  const q = useThreads(mailbox, view, query);
+  const q = useThreads(mailbox, view, query, unreadOnly);
   const act = useThreadActions();
   const [search, setSearch] = useState(query);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -82,6 +87,7 @@ export function ThreadList({
   const [confirmEmpty, setConfirmEmpty] = useState(false);
   const list = useMemo(() => q.data?.pages.flatMap((p) => p.threads) ?? [], [q.data]);
   const own = useMemo(() => ownAddresses(mailboxes), [mailboxes]);
+  const mailboxById = useMemo(() => new Map(mailboxes.map((m) => [m.id, m] as const)), [mailboxes]);
   const labelsById = useMemo(() => new Map(mailboxes.flatMap((m) => m.labels.map((l) => [l.id, l] as const))), [mailboxes]);
   const sentinel = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -131,8 +137,8 @@ export function ThreadList({
   };
   const allSelected = allMatching || (list.length > 0 && list.every((t) => selected.has(t.id)));
   const title = view.startsWith('label-') ? (labelsById.get(Number(view.slice(6)))?.name ?? 'Label') : (VIEW_LABELS[view] ?? view);
-  const mailboxName = mailbox === 'all' ? (mailboxes.length > 1 ? 'All inboxes' : '') : (mailboxes.find((m) => String(m.id) === mailbox)?.address ?? '');
-  const heading = view === 'search' ? `Results for “${query}”` : title;
+  const mailboxName = mailbox === 'all' ? (mailboxes.length > 1 ? 'All Businesses' : '') : (mailboxes.find((m) => String(m.id) === mailbox)?.brandLabel?.trim() || mailboxes.find((m) => String(m.id) === mailbox)?.address || '');
+  const heading = view === 'search' ? `Results for “${query}”` : unreadOnly ? `${title} · Unread` : title;
   // The whole view can be selected once everything loaded is ticked and more remains on the server.
   const offerAll = allSelected && !!q.hasNextPage && view !== 'search' && view !== 'scheduled';
   const total = matchCount ? `${matchCount.count.toLocaleString()}${matchCount.capped ? '+' : ''}` : null;
@@ -318,6 +324,21 @@ export function ThreadList({
             {heading}
             {mailboxName && <span className="text-[13px] font-normal tracking-normal text-faint max-md:ml-2 md:before:content-['_·_']">{mailboxName}</span>}
           </div>
+          {onToggleUnread && view !== 'search' && view !== 'scheduled' && view !== 'drafts' && view !== 'sent' && (
+            <button
+              type="button"
+              onClick={onToggleUnread}
+              aria-pressed={unreadOnly}
+              className={cn(
+                'inline-flex h-6 shrink-0 items-center rounded-full border px-2 text-[11px] font-medium transition-colors',
+                unreadOnly
+                  ? 'border-primary/40 bg-primary-soft text-primary-text'
+                  : 'border-border bg-surface text-muted hover:border-border-strong hover:text-fg',
+              )}
+            >
+              Unread
+            </button>
+          )}
           {(view === 'spam' || view === 'trash') && list.length > 0 && (
             <Button size="xs" variant="ghost" className="hover:text-danger" onClick={() => setConfirmEmpty(true)}>
               Empty {view}
@@ -479,6 +500,12 @@ export function ThreadList({
                     </div>
                     <div className={cn('truncate text-[13.5px] leading-[19px] md:text-[13px]', unread ? 'font-semibold' : 'font-[450]', strong ? 'text-fg' : 'text-muted')}>{t.subject || '(no subject)'}</div>
                     <div className="flex min-w-0 items-center gap-[5px] text-[13px] leading-[19px]">
+                      {(() => {
+                        const mb = mailboxById.get(t.mailboxId);
+                        if (!mb) return null;
+                        const brand = resolveBrandIdentity(mb);
+                        return <BrandBadge label={brand.label} color={brand.color} size="xs" />;
+                      })()}
                       {t.labels.slice(0, 3).map((id) => {
                         const l = labelsById.get(id);
                         return l ? (

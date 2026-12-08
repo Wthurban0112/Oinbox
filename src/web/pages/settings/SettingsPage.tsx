@@ -1,5 +1,5 @@
 import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router';
-import { CalendarClock, Download, Forward, Funnel, MonitorSmartphone, Palette, PenLine, ShieldCheck, Sparkles, Tag, UserRound } from 'lucide-react';
+import { BookOpen, CalendarClock, Download, Forward, Funnel, MonitorSmartphone, Palette, PenLine, ShieldCheck, Sparkles, Tag, UserRound } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { AppearanceSettings, DevicesSettings, ProfileSettings, SecuritySettings } from './AccountSettings';
 import { MAIL_SECTIONS, MailboxSettings, type MailSection } from './MailboxSettings';
@@ -15,6 +15,7 @@ const MAIL_ICONS: Record<MailSection, typeof UserRound> = {
   signature: PenLine,
   'auto-reply': CalendarClock,
   'ai-assistant': Sparkles,
+  'knowledge-base': BookOpen,
   forwarding: Forward,
   labels: Tag,
   filters: Funnel,

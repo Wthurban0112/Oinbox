@@ -11,6 +11,7 @@ import {
   ChevronUp,
   CircleX,
   Clock,
+  ContactRound,
   Download,
   Ellipsis,
   File,
@@ -58,6 +59,7 @@ import { MailFrame } from './MailFrame';
 import { Composer, withSignature, type ComposeState, type SendRequest } from './Composer';
 import { PickTimeDialog } from './PickTimeDialog';
 import { useThread, useThreadActions, type Action } from './data';
+import { BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 
 type ReplyKind = 'reply' | 'replyAll' | 'forward';
 
@@ -94,6 +96,8 @@ export function ThreadView({
   nav,
   aiOpen,
   onToggleAi,
+  crmOpen,
+  onToggleCrm,
 }: {
   threadId: number;
   mailboxes: Mailbox[];
@@ -104,6 +108,8 @@ export function ThreadView({
   nav?: ThreadNav;
   aiOpen?: boolean;
   onToggleAi?: () => void;
+  crmOpen?: boolean;
+  onToggleCrm?: () => void;
 }) {
   const { data, isLoading, error } = useThread(threadId);
   const act = useThreadActions();
@@ -275,6 +281,14 @@ export function ThreadView({
           </>
         )}
         <IconButton label={t.starred ? 'Unstar' : 'Star'} shortcut="S" onClick={() => run(t.starred ? 'unstar' : 'star', {}, undefined, false)} icon={<Star className={cn(t.starred && 'fill-[oklch(0.78_0.16_78)] text-[oklch(0.78_0.16_78)]')} />} />
+        {onToggleCrm && (
+          <IconButton
+            label={crmOpen ? 'Close Contact & CRM' : 'Open Contact & CRM'}
+            onClick={onToggleCrm}
+            icon={<ContactRound className={cn(crmOpen && 'text-primary-text')} />}
+            className={cn(crmOpen && 'bg-primary-soft text-primary-text')}
+          />
+        )}
         {onToggleAi && (
           <IconButton
             label={aiOpen ? 'Close AI Assistant' : 'Open AI Assistant'}
@@ -292,6 +306,14 @@ export function ThreadView({
         {archiveButton(mobileIcon)}
         {deleteButton(mobileIcon)}
         {snoozeMenu(true)}
+        {onToggleCrm && (
+          <IconButton
+            label={crmOpen ? 'Close Contact & CRM' : 'Open Contact & CRM'}
+            onClick={onToggleCrm}
+            icon={<ContactRound className={cn(crmOpen && 'text-primary-text')} />}
+            className={cn(mobileIcon, crmOpen && 'bg-primary-soft text-primary-text')}
+          />
+        )}
         {onToggleAi && (
           <IconButton
             label={aiOpen ? 'Close AI Assistant' : 'Open AI Assistant'}
@@ -331,8 +353,12 @@ export function ThreadView({
         <div className="mx-auto flex max-w-[860px] flex-col gap-3 px-3.5 pt-[18px] pb-10 md:px-9 md:pt-7">
           <div className="px-1 pb-2 md:px-0.5">
             <h1 className="text-xl leading-[1.3] font-semibold tracking-[-0.02em] break-words text-pretty md:text-[22px]">{t.subject || '(no subject)'}</h1>
-            {(t.labels.length > 0 || t.folder === 'spam' || t.snoozedUntil || (mailbox && mailboxes.length > 1)) && (
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+            {(t.labels.length > 0 || t.folder === 'spam' || t.snoozedUntil || mailbox) && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                {mailbox && (() => {
+                  const brand = resolveBrandIdentity(mailbox);
+                  return <BrandBadge label={brand.label} color={brand.color} size="sm" />;
+                })()}
                 {t.labels.map((id) => {
                   const l = labels.find((x) => x.id === id);
                   return l ? (
@@ -350,11 +376,6 @@ export function ThreadView({
                 {t.snoozedUntil && (
                   <Badge tone="primary">
                     <Clock /> Snoozed until {listDate(t.snoozedUntil)} {new Date(t.snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
-                  </Badge>
-                )}
-                {mailbox && mailboxes.length > 1 && (
-                  <Badge>
-                    <Inbox /> {mailbox.address}
                   </Badge>
                 )}
               </div>
