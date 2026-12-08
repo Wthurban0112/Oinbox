@@ -245,7 +245,8 @@ describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
     });
 
     const dirtyHtml = [
-      '<p><strong>Welcome</strong> &amp; <em>quick prep</em>:</p>',
+      '<h2 style="font-size:32px">Meeting Agenda</h2>',
+      '<p><strong>Welcome</strong> &amp; <span style="font-size: 20px; position: fixed; background: url(https://evil.test/x)"><em>quick prep</em></span>:</p>',
       '<ul>',
       '<li>Review <a href="https://example.com/prep" onclick="alert(1)">Prep Doc</a></li>',
       '<li>Bring <u>top questions</u></li>',
@@ -266,13 +267,16 @@ describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
       locationValue: 'https://meet.example.com/rich',
     });
 
-    // Stored HTML is strictly sanitized with safe target/rel attributes on valid links
+    // Stored HTML preserves h2 + safe font-size styles while stripping dangerous tags/CSS
+    expect(created.description).toContain('<h2 style="font-size:32px">Meeting Agenda</h2>');
+    expect(created.description).toContain('<span style="font-size:20px"><em>quick prep</em></span>');
     expect(created.description).toContain('<strong>Welcome</strong>');
-    expect(created.description).toContain('<em>quick prep</em>');
     expect(created.description).toContain('<u>top questions</u>');
     expect(created.description).toContain('href="https://example.com/prep"');
     expect(created.description).toContain('target="_blank"');
     expect(created.description).toContain('rel="noopener noreferrer"');
+    expect(created.description).not.toContain('position');
+    expect(created.description).not.toContain('url(');
     expect(created.description).not.toContain('<script');
     expect(created.description).not.toContain('<iframe');
     expect(created.description).not.toContain('onclick');
@@ -302,26 +306,33 @@ describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
     ) as { html?: string; text?: string; attachments?: Array<{ filename: string; content: string }> } | undefined;
     expect(guestMail).toBeTruthy();
 
-    // HTML confirmation email renders rich HTML with styled clickable links and zero XSS
+    // HTML confirmation email preserves custom font-size:32px & styled clickable links with zero XSS
+    expect(guestMail?.html).toContain('font-size:32px">Meeting Agenda</h2>');
+    expect(guestMail?.html).toContain('font-size:20px');
     expect(guestMail?.html).toContain('<strong>Welcome</strong>');
     expect(guestMail?.html).toContain('href="https://example.com/prep"');
     expect(guestMail?.html).toContain('text-decoration:underline');
+    expect(guestMail?.html).not.toContain('position');
     expect(guestMail?.html).not.toContain('<script');
     expect(guestMail?.html).not.toContain('<iframe');
     expect(guestMail?.html).not.toContain('onclick');
 
-    // Plain-text email & attached .ics preserve URLs and list bullets without raw HTML tags
+    // Plain-text email & attached .ics preserve URLs, heading text, and list bullets without raw HTML tags
+    expect(guestMail?.text).toContain('Meeting Agenda');
     expect(guestMail?.text).toContain('Prep Doc (https://example.com/prep)');
     expect(guestMail?.text).toContain('- Review Prep Doc (https://example.com/prep)');
     expect(guestMail?.text).toContain('1. Check audio');
+    expect(guestMail?.text).not.toContain('<h2');
     expect(guestMail?.text).not.toContain('<strong>');
 
     const icsRaw = await anon.request('GET', `/api/public/book/ics/${confirmation.cancelToken}`);
     expect(icsRaw.status).toBe(200);
     const unfoldedIcs = (await icsRaw.text()).replace(/\r\n /g, '');
+    expect(unfoldedIcs).toContain('Meeting Agenda');
     expect(unfoldedIcs).toContain('Prep Doc (https://example.com/prep)');
     expect(unfoldedIcs).toContain('- Bring top questions');
     expect(unfoldedIcs).toContain('1. Check audio');
+    expect(unfoldedIcs).not.toContain('<h2');
     expect(unfoldedIcs).not.toContain('<a ');
     expect(unfoldedIcs).not.toContain('<script');
 

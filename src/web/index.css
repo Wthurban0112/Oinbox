@@ -211,6 +211,27 @@ body {
 .editor-booking .ProseMirror p:last-child {
   margin-bottom: 0;
 }
+.editor-booking .ProseMirror h1,
+.editor-booking .ProseMirror h2,
+.editor-booking .ProseMirror h3,
+.editor-booking .ProseMirror h4 {
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  margin: 0.4em 0 0.35em;
+}
+.editor-booking .ProseMirror h1 {
+  font-size: 1.6em;
+}
+.editor-booking .ProseMirror h2 {
+  font-size: 1.35em;
+}
+.editor-booking .ProseMirror h3 {
+  font-size: 1.15em;
+}
+.editor-booking .ProseMirror h4 {
+  font-size: 1em;
+}
 .editor-booking .ProseMirror a {
   color: var(--primary-text);
   text-decoration: underline;
@@ -218,6 +239,37 @@ body {
 }
 
 /* Sanitized rich HTML event descriptions on public booking pages. */
+.booking-rich-text h1,
+.booking-rich-text h2,
+.booking-rich-text h3,
+.booking-rich-text h4,
+.booking-rich-text h5,
+.booking-rich-text h6 {
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  margin: 0.45em 0 0.35em;
+}
+.booking-rich-text h1:first-child,
+.booking-rich-text h2:first-child,
+.booking-rich-text h3:first-child,
+.booking-rich-text h4:first-child {
+  margin-top: 0;
+}
+.booking-rich-text h1 {
+  font-size: 1.6em;
+}
+.booking-rich-text h2 {
+  font-size: 1.35em;
+}
+.booking-rich-text h3 {
+  font-size: 1.15em;
+}
+.booking-rich-text h4,
+.booking-rich-text h5,
+.booking-rich-text h6 {
+  font-size: 1em;
+}
 .booking-rich-text p {
   margin: 0 0 0.55em;
 }
