@@ -246,9 +246,9 @@ describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
 
     const dirtyHtml = [
       '<h2 style="font-size:32px">Meeting Agenda</h2>',
-      '<p><strong>Welcome</strong> &amp; <span style="font-size: 20px; position: fixed; background: url(https://evil.test/x)"><em>quick prep</em></span>:</p>',
+      '<p style="font-size:x-large"><strong>Welcome</strong> &amp; <span style="font-size: 20px; position: fixed; background: url(https://evil.test/x)"><em>quick prep</em></span>:</p>',
       '<ul>',
-      '<li>Review <a href="https://example.com/prep" onclick="alert(1)">Prep Doc</a></li>',
+      '<li>Review <a href="https://example.com/prep" style="font-size:18px" onclick="alert(1)">Prep Doc</a></li>',
       '<li>Bring <u>top questions</u></li>',
       '</ul>',
       '<ol><li>Check audio</li><li>Join on time</li></ol>',
@@ -267,9 +267,11 @@ describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
       locationValue: 'https://meet.example.com/rich',
     });
 
-    // Stored HTML preserves h2 + safe font-size styles while stripping dangerous tags/CSS
+    // Stored HTML preserves h2 + safe font-size styles (including keywords & links) while stripping dangerous tags/CSS
     expect(created.description).toContain('<h2 style="font-size:32px">Meeting Agenda</h2>');
+    expect(created.description).toContain('<p style="font-size:24px">');
     expect(created.description).toContain('<span style="font-size:20px"><em>quick prep</em></span>');
+    expect(created.description).toContain('style="font-size:18px"');
     expect(created.description).toContain('<strong>Welcome</strong>');
     expect(created.description).toContain('<u>top questions</u>');
     expect(created.description).toContain('href="https://example.com/prep"');

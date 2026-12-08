@@ -38,7 +38,8 @@ const FONT_SIZE_STEPS = [12, 14, 16, 18, 20, 24, 28, 32, 36, 42, 48] as const;
 const DEFAULT_BODY_PX = 14;
 const DEFAULT_HEADING_PX: Record<number, number> = { 1: 24, 2: 20, 3: 17, 4: 15, 5: 14, 6: 13 };
 
-// Inline font-size mark (<span style="font-size:20px">...</span>) for highlighted text.
+// Inline font-size mark (<span style="font-size:20px">...</span>) for highlighted text and for
+// any pasted HTML tag carrying an inline font-size (span, strong, b, em, i, u, a, div, li, etc.).
 const InlineFontSize = Mark.create({
   name: 'fontSize',
   addAttributes() {
@@ -53,9 +54,13 @@ const InlineFontSize = Mark.create({
   parseHTML() {
     return [
       {
-        tag: 'span[style*="font-size"]',
+        tag: '*',
         getAttrs: (node) => {
-          const size = normalizeFontSizeValue((node as HTMLElement).style?.fontSize ?? '');
+          const el = node as HTMLElement;
+          if (!el?.style?.fontSize) return false;
+          // Headings and paragraphs carry their own block-level fontSize attribute via BlockFontSize.
+          if (/^(?:H[1-6]|P)$/.test(el.tagName)) return false;
+          const size = normalizeFontSizeValue(el.style.fontSize);
           return size ? { size } : false;
         },
       },
@@ -66,8 +71,16 @@ const InlineFontSize = Mark.create({
   },
 });
 
-// Block-level font-size attribute so pasted or edited HTML like <h2 style="font-size:32px">...</h2>
-// and <p style="font-size:18px">...</p> round-trips faithfully between Raw HTML and Visual modes.
+function blockStyleFromAttrs(attrs: { fontSize?: string | null; textAlign?: string | null }): Record<string, string> {
+  const parts: string[] = [];
+  if (attrs.fontSize) parts.push(`font-size:${attrs.fontSize}`);
+  if (attrs.textAlign) parts.push(`text-align:${attrs.textAlign}`);
+  return parts.length ? { style: parts.join(';') } : {};
+}
+
+// Block-level font-size & alignment attributes so pasted or edited HTML like
+// <h2 style="font-size:32px">...</h2> and <p style="font-size:18px;text-align:center">...</p>
+// round-trips faithfully between Raw HTML and Visual modes.
 const BlockFontSize = Extension.create({
   name: 'blockFontSize',
   addGlobalAttributes() {
@@ -78,7 +91,15 @@ const BlockFontSize = Extension.create({
           fontSize: {
             default: null,
             parseHTML: (el) => normalizeFontSizeValue((el as HTMLElement).style?.fontSize ?? ''),
-            renderHTML: (attrs) => (attrs.fontSize ? { style: `font-size:${attrs.fontSize}` } : {}),
+            renderHTML: (attrs) => blockStyleFromAttrs({ fontSize: attrs.fontSize as string | null }),
+          },
+          textAlign: {
+            default: null,
+            parseHTML: (el) => {
+              const v = ((el as HTMLElement).style?.textAlign ?? '').trim().toLowerCase();
+              return /^(?:left|center|right|justify)$/.test(v) ? v : null;
+            },
+            renderHTML: (attrs) => blockStyleFromAttrs({ textAlign: attrs.textAlign as string | null }),
           },
         },
       },
@@ -161,6 +182,7 @@ export function DescriptionEditor({
   const [editingExistingLink, setEditingExistingLink] = useState(false);
   const savedSelectionRef = useRef<{ from: number; to: number } | null>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<Editor | null>(null);
 
   const editor = useEditor({
     extensions: [
@@ -181,6 +203,27 @@ export function DescriptionEditor({
       BlockFontSize,
       Placeholder.configure({ placeholder }),
     ],
+    editorProps: {
+      // Sanitize clipboard HTML pastes while preserving safe font-size, headings, lists, and links.
+      transformPastedHTML: (html) => sanitizeBookingDescriptionClient(html),
+      // If a user pastes raw HTML code (e.g. <h2 style="font-size:32px">Meeting Agenda</h2>)
+      // directly into Visual mode, sanitize and apply it as formatted HTML automatically.
+      handlePaste: (_view, event) => {
+        const dt = event.clipboardData;
+        if (!dt) return false;
+        const htmlData = dt.getData('text/html');
+        const plainData = dt.getData('text/plain');
+        if (!htmlData && plainData && looksLikeHtml(plainData)) {
+          const cleaned = sanitizeBookingDescriptionClient(plainData);
+          if (cleaned) {
+            event.preventDefault();
+            editorRef.current?.chain().focus().insertContent(cleaned).run();
+            return true;
+          }
+        }
+        return false;
+      },
+    },
     content: initialEditorHtml(value),
     onUpdate: ({ editor: ed }) => {
       const nextHtml = ed.isEmpty ? '' : ed.getHTML();
@@ -190,6 +233,10 @@ export function DescriptionEditor({
     onSelectionUpdate: () => setTick((t) => t + 1),
     onTransaction: () => setTick((t) => t + 1),
   });
+
+  useEffect(() => {
+    editorRef.current = editor;
+  }, [editor]);
 
   useEffect(() => {
     if (linkOpen) {
