@@ -2,6 +2,7 @@
 # The mail viewer is a srcdoc iframe, which inherits this policy and adds its own stricter one:
 # remote images stay blocked there until the user allows them.
 /*
+  Cache-Control: no-cache
   Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
