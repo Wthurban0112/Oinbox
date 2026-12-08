@@ -722,6 +722,78 @@ export async function createRequest(
   return { request: await getRequest(env, user, id), emailSent };
 }
 
+// Auto-generates a personalized single-recipient E-Signature request when a guest books a
+// Booking Event Type that has `linked_signature_template_id` set. Strictly verifies the template
+// belongs to the event host's `userId` and returns null gracefully if the template was removed.
+export async function createBookingLinkedSignatureRequest(
+  env: Env,
+  params: {
+    userId: number;
+    mailboxId: number;
+    senderName: string;
+    senderEmail: string;
+    templateId: number;
+    signerName: string;
+    signerEmail: string;
+    bookingTitle: string;
+    bookingId: number;
+  },
+): Promise<{
+  id: number;
+  templateTitle: string;
+  signingToken: string;
+  signingPath: string;
+  signingUrl: string;
+} | null> {
+  const db = env.DB;
+  const tpl = await first<TemplateRow>(db, 'SELECT * FROM signature_templates WHERE id = ? AND user_id = ?', params.templateId, params.userId);
+  if (!tpl) return null;
+
+  const settings = await loadSettings(db);
+  const id = newId();
+  const recipientToken = randomToken(32);
+  const now = Date.now();
+  const signerName = params.signerName.trim().slice(0, 120) || params.signerEmail;
+  const signerEmail = normalizeAddress(params.signerEmail);
+
+  const auditLog: AuditLogEntry[] = [
+    {
+      event: 'created',
+      timestampUtc: new Date(now).toISOString(),
+      actorName: params.senderName,
+      actorEmail: params.senderEmail,
+      ipAddress: '',
+      userAgent: 'OpenInbox Booking Automation',
+      note: `Auto-generated for booking "${params.bookingTitle}" (#${params.bookingId})`,
+    },
+  ];
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT INTO signature_requests
+          (id, template_id, user_id, mailbox_id, signer_name, signer_email, signing_token, status, audit_log_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .bind(id, tpl.id, params.userId, params.mailboxId, signerName, signerEmail, recipientToken, JSON.stringify(auditLog), now),
+    db
+      .prepare(
+        `INSERT INTO signature_request_signers
+          (id, request_id, role, signing_order, signer_name, signer_email, signing_token, status, submissions_json, created_at)
+         VALUES (?, ?, 'recipient', 1, ?, ?, ?, 'pending', '[]', ?)`,
+      )
+      .bind(newId(), id, signerName, signerEmail, recipientToken, now),
+  ]);
+
+  return {
+    id,
+    templateTitle: tpl.title,
+    signingToken: recipientToken,
+    signingPath: publicSignPath(recipientToken),
+    signingUrl: publicSignUrl(settings.appUrl, recipientToken),
+  };
+}
+
 export async function getRequestPdf(
   env: Env,
   user: SessionUser,

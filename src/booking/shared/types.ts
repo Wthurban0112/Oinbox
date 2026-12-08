@@ -40,6 +40,17 @@ export interface UserAvailability {
   days: AvailabilityDay[];
 }
 
+export interface BookingEventAttachment {
+  id: string;
+  file_name: string;
+  r2_key: string;
+  mime_type: string;
+  size_bytes: number;
+}
+
+export const MAX_BOOKING_EVENT_ATTACHMENTS = 3;
+export const MAX_BOOKING_EVENT_ATTACHMENTS_BYTES = 5 * 1024 * 1024; // 5 MB total per event type
+
 export interface BookingEventType {
   id: number;
   userId: number;
@@ -54,6 +65,9 @@ export interface BookingEventType {
   locationType: BookingLocationType;
   locationValue: string;
   isActive: boolean;
+  attachments: BookingEventAttachment[];
+  linkedSignatureTemplateId: string | null;
+  linkedSignatureTemplateTitle: string | null;
   upcomingCount: number;
   bookingPath: string; // /book/:username/:slug
   bookingUrl: string;
@@ -128,6 +142,13 @@ export interface BookingConfirmation {
   cancelUrl: string;
   icsDownloadUrl: string;
   emailSent: boolean;
+  attachedFilesCount?: number;
+  signatureRequest?: {
+    id: number;
+    templateTitle: string;
+    signingPath: string;
+    signingUrl: string;
+  } | null;
 }
 
 export interface PublicCancelBookingInfo {

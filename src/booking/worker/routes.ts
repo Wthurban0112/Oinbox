@@ -1,6 +1,7 @@
 // Hono routers for the modular Scheduling & Booking feature:
 //   - bookingRoutes: authenticated /api/booking/* endpoints (strictly scoped by user_id & mailbox_id)
 //   - publicBookingRoutes: unauthenticated /api/public/book/* endpoints for /book/:username/:slug and /book/cancel/:token
+import { Buffer } from 'node:buffer';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppBindings } from '../../worker/types';
@@ -8,6 +9,7 @@ import { currentUser } from '../../worker/auth/middleware';
 import { badRequest } from '../../worker/lib/errors';
 import { body as parseBody, intParam } from '../../worker/lib/validate';
 import {
+  addEventTypeAttachment,
   cancelBookingByHost,
   cancelBookingByToken,
   createEventType,
@@ -20,6 +22,7 @@ import {
   getUserAvailability,
   listEventTypes,
   listHostBookings,
+  removeEventTypeAttachment,
   saveUserAvailability,
   updateEventType,
 } from './service';
@@ -49,9 +52,16 @@ const eventTypeSchema = z.object({
   locationType: z.enum(['custom_link', 'phone', 'in_person']).optional(),
   locationValue: z.string().max(500).optional(),
   isActive: z.boolean().optional(),
+  linkedSignatureTemplateId: z.string().trim().max(64).nullable().optional(),
 });
 
 const updateEventTypeSchema = eventTypeSchema.partial();
+
+const jsonAttachmentSchema = z.object({
+  filename: z.string().trim().min(1).max(200),
+  contentType: z.string().trim().max(150).optional(),
+  dataBase64: z.string().min(1).max(8_000_000),
+});
 
 bookingRoutes.get('/booking/availability', async (c) => {
   return c.json(await getUserAvailability(c.env, currentUser(c)));
@@ -79,6 +89,42 @@ bookingRoutes.patch('/booking/event-types/:id', async (c) => {
 bookingRoutes.delete('/booking/event-types/:id', async (c) => {
   await deleteEventType(c.env, currentUser(c), intParam(c, 'id'));
   return c.json({ ok: true });
+});
+
+bookingRoutes.post('/booking/event-types/:id/attachments', async (c) => {
+  const user = currentUser(c);
+  const eventTypeId = intParam(c, 'id');
+  const ct = (c.req.header('content-type') ?? '').toLowerCase();
+
+  if (ct.includes('multipart/form-data')) {
+    const form = await c.req.formData();
+    const entry = form.get('file');
+    if (!entry || typeof entry === 'string') {
+      throw badRequest('Missing uploaded file.');
+    }
+    const bytes = new Uint8Array(await entry.arrayBuffer());
+    const updated = await addEventTypeAttachment(c.env, user, eventTypeId, {
+      filename: entry.name || 'attachment.pdf',
+      contentType: entry.type || '',
+      bytes,
+    });
+    return c.json(updated, 201);
+  }
+
+  const input = await parseBody(c, jsonAttachmentSchema);
+  const cleanedB64 = input.dataBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  const bytes = new Uint8Array(Buffer.from(cleanedB64, 'base64'));
+  const updated = await addEventTypeAttachment(c.env, user, eventTypeId, {
+    filename: input.filename,
+    contentType: input.contentType ?? '',
+    bytes,
+  });
+  return c.json(updated, 201);
+});
+
+bookingRoutes.delete('/booking/event-types/:id/attachments/:attachmentId', async (c) => {
+  const updated = await removeEventTypeAttachment(c.env, currentUser(c), intParam(c, 'id'), c.req.param('attachmentId'));
+  return c.json(updated);
 });
 
 bookingRoutes.get('/booking/bookings', async (c) => {

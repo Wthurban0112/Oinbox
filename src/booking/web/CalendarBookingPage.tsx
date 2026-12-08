@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Calendar,
@@ -7,16 +7,21 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileSignature,
   Globe,
   MapPin,
+  Paperclip,
   Pencil,
   Phone,
   Trash2,
+  Upload,
   Users,
   Video,
+  X,
   XCircle,
 } from 'lucide-react';
-import { del, errorText, get, patch, post, put } from '../../web/lib/api';
+import { api, del, errorText, get, patch, post, put } from '../../web/lib/api';
+import { bytes } from '../../web/lib/format';
 import { useAction, useInvalidate } from '../../web/lib/hooks';
 import { copyText } from '../../web/lib/utils';
 import type { Mailbox } from '../../web/lib/types';
@@ -27,7 +32,10 @@ import { ConfirmDialog, Dialog, useToast } from '../../web/components/ui/overlay
 import {
   BOOKING_LOCATION_LABELS,
   COMMON_TIMEZONES,
+  MAX_BOOKING_EVENT_ATTACHMENTS,
+  MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
+  type BookingEventAttachment,
   type BookingEventType,
   type BookingLocationType,
   type BookingRecord,
@@ -72,6 +80,10 @@ export default function CalendarBookingPage() {
     queryFn: () => get<{ bookings: BookingRecord[] }>(`/booking/bookings?scope=${bookingScope}`),
   });
   const mailboxesQ = useQuery({ queryKey: ['mailboxes'], queryFn: () => get<Mailbox[]>('/mailboxes') });
+  const esignTemplatesQ = useQuery({
+    queryKey: ['esign', 'templates'],
+    queryFn: () => get<{ templates: Array<{ id: number; title: string }> }>('/esign/templates').catch(() => ({ templates: [] })),
+  });
 
   const refresh = () =>
     invalidate(['booking', 'availability'], ['booking', 'event-types'], ['booking', 'bookings', 'upcoming'], ['booking', 'bookings', 'past']);
@@ -79,6 +91,7 @@ export default function CalendarBookingPage() {
   const eventTypes = typesQ.data?.eventTypes ?? [];
   const bookings = bookingsQ.data?.bookings ?? [];
   const mailboxes = mailboxesQ.data ?? [];
+  const signatureTemplates = esignTemplatesQ.data?.templates ?? [];
   const username = availQ.data?.username ?? 'host';
 
   const fullLink = (path: string) => `${window.location.origin}${path}`;
@@ -189,6 +202,27 @@ export default function CalendarBookingPage() {
                     </span>
                   </div>
 
+                  {(et.attachments.length > 0 || et.linkedSignatureTemplateTitle) && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {et.attachments.length > 0 && (
+                        <Badge tone="neutral">
+                          <span className="inline-flex items-center gap-1">
+                            <Paperclip className="h-3 w-3" />
+                            {et.attachments.length} {et.attachments.length === 1 ? 'attachment' : 'attachments'}
+                          </span>
+                        </Badge>
+                      )}
+                      {et.linkedSignatureTemplateTitle && (
+                        <Badge tone="primary">
+                          <span className="inline-flex items-center gap-1">
+                            <FileSignature className="h-3 w-3" />
+                            Auto-sign: {et.linkedSignatureTemplateTitle}
+                          </span>
+                        </Badge>
+                      )}
+                    </div>
+                  )}
+
                   <div className="text-[11.5px] text-faint">Invites sent from {et.mailboxAddress}</div>
 
                   <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
@@ -275,7 +309,9 @@ export default function CalendarBookingPage() {
             initial={editing === 'new' ? null : editing}
             username={username}
             mailboxes={mailboxes}
+            signatureTemplates={signatureTemplates}
             onClose={() => setEditing(null)}
+            onChanged={refresh}
             onSaved={() => {
               setEditing(null);
               refresh();
@@ -428,15 +464,22 @@ function EventTypeDialog({
   initial,
   username,
   mailboxes,
+  signatureTemplates,
   onClose,
+  onChanged,
   onSaved,
 }: {
   initial: BookingEventType | null;
   username: string;
   mailboxes: Mailbox[];
+  signatureTemplates: Array<{ id: number; title: string }>;
   onClose: () => void;
+  onChanged: () => void;
   onSaved: () => void;
 }) {
+  const toast = useToast();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const [title, setTitle] = useState(initial?.title ?? '30-Min Intro Call');
   const [slug, setSlug] = useState(initial?.slug ?? '30-min-intro-call');
   const [description, setDescription] = useState(initial?.description ?? '');
@@ -444,11 +487,82 @@ function EventTypeDialog({
   const [durationMinutes, setDurationMinutes] = useState(String(initial?.durationMinutes ?? 30));
   const [locationType, setLocationType] = useState<BookingLocationType>(initial?.locationType ?? 'custom_link');
   const [locationValue, setLocationValue] = useState(initial?.locationValue ?? '');
+  const [linkedTemplateId, setLinkedTemplateId] = useState<string>(initial?.linkedSignatureTemplateId ?? '');
+
+  // Stored attachments (Edit mode) + queued local Files (Create mode)
+  const [attachments, setAttachments] = useState<BookingEventAttachment[]>(initial?.attachments ?? []);
+  const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const totalCount = attachments.length + queuedFiles.length;
+  const totalBytes =
+    attachments.reduce((sum, a) => sum + a.size_bytes, 0) +
+    queuedFiles.reduce((sum, f) => sum + f.size, 0);
+
   const locationPlaceholder =
     locationType === 'phone' ? '+1 (555) 123-4567' : locationType === 'in_person' ? '123 Main St, Suite 400' : 'https://meet.google.com/... or Zoom link';
+
+  const handleFilesSelected = async (files: FileList | null) => {
+    if (!files || !files.length) return;
+    setError('');
+    const incoming = Array.from(files);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+
+    if (totalCount + incoming.length > MAX_BOOKING_EVENT_ATTACHMENTS) {
+      setError(`You can attach up to ${MAX_BOOKING_EVENT_ATTACHMENTS} files per event type.`);
+      return;
+    }
+
+    const incomingBytes = incoming.reduce((sum, f) => sum + f.size, 0);
+    if (totalBytes + incomingBytes > MAX_BOOKING_EVENT_ATTACHMENTS_BYTES) {
+      setError('Total attachments per event type cannot exceed 5 MB.');
+      return;
+    }
+
+    if (!initial) {
+      setQueuedFiles((prev) => [...prev, ...incoming]);
+      return;
+    }
+
+    // In Edit mode, upload immediately to R2 (or D1 fallback) and sync DB.
+    setUploadingFile(true);
+    try {
+      for (const file of incoming) {
+        const fd = new FormData();
+        fd.append('file', file);
+        const updated = await api<BookingEventType>(`/booking/event-types/${initial.id}/attachments`, {
+          method: 'POST',
+          raw: fd,
+        });
+        setAttachments(updated.attachments);
+      }
+      onChanged();
+      toast.success(incoming.length === 1 ? 'Attachment uploaded' : `${incoming.length} attachments uploaded`);
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setUploadingFile(false);
+    }
+  };
+
+  const handleRemoveStored = async (attachmentId: string) => {
+    if (!initial) return;
+    setRemovingId(attachmentId);
+    setError('');
+    try {
+      const updated = await del<BookingEventType>(`/booking/event-types/${initial.id}/attachments/${encodeURIComponent(attachmentId)}`);
+      setAttachments(updated.attachments);
+      onChanged();
+      toast.success('Attachment removed');
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setRemovingId(null);
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -463,11 +577,20 @@ function EventTypeDialog({
         durationMinutes: Number(durationMinutes),
         locationType,
         locationValue,
+        linkedSignatureTemplateId: linkedTemplateId || null,
       };
       if (initial) {
         await patch(`/booking/event-types/${initial.id}`, payload);
       } else {
-        await post('/booking/event-types', payload);
+        const created = await post<BookingEventType>('/booking/event-types', payload);
+        for (const file of queuedFiles) {
+          const fd = new FormData();
+          fd.append('file', file);
+          await api<BookingEventType>(`/booking/event-types/${created.id}/attachments`, {
+            method: 'POST',
+            raw: fd,
+          });
+        }
       }
       onSaved();
     } catch (err) {
@@ -485,7 +608,7 @@ function EventTypeDialog({
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
-          <Button variant="primary" type="submit" form="booking-event-type-form" loading={busy}>
+          <Button variant="primary" type="submit" form="booking-event-type-form" loading={busy} disabled={uploadingFile}>
             {initial ? 'Save changes' : 'Create Event Type'}
           </Button>
         </>
@@ -534,6 +657,107 @@ function EventTypeDialog({
             className="sm:col-span-2"
           >
             <DescriptionEditor value={description} onChange={setDescription} />
+          </Field>
+
+          {/* Auto-Generate E-Signature Link on Booking */}
+          <Field
+            label="Auto-Generate E-Signature Link on Booking (Optional)"
+            hint={
+              signatureTemplates.length
+                ? 'Automatically creates a personalized signing request for the guest and embeds a "Review & Sign Document" button in their booking confirmation email & .ics invite.'
+                : 'Create a template in Contracts & E-Sign first to auto-send NDAs or intake agreements on booking.'
+            }
+            className="sm:col-span-2"
+          >
+            <Select value={linkedTemplateId} onChange={(e) => setLinkedTemplateId(e.target.value)}>
+              <option value="">None</option>
+              {signatureTemplates.map((tpl) => (
+                <option key={tpl.id} value={String(tpl.id)}>
+                  {tpl.title}
+                </option>
+              ))}
+            </Select>
+          </Field>
+
+          {/* Static Confirmation Email Attachments */}
+          <Field
+            label="Confirmation Email Attachments (Optional)"
+            hint={`Attach up to ${MAX_BOOKING_EVENT_ATTACHMENTS} static files (PDF, DOCX, PNG, JPG — max 5 MB total). Automatically bundled alongside invite.ics in the guest's confirmation email.`}
+            className="sm:col-span-2"
+          >
+            <div className="space-y-2.5 rounded-lg border border-border bg-surface-2/40 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs text-muted">
+                  {totalCount} / {MAX_BOOKING_EVENT_ATTACHMENTS} files · {bytes(totalBytes)} / 5 MB
+                </div>
+                <div>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept=".pdf,.docx,.doc,.png,.jpg,.jpeg,.webp"
+                    className="hidden"
+                    onChange={(e) => void handleFilesSelected(e.target.files)}
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    icon={<Upload className="h-3.5 w-3.5" />}
+                    loading={uploadingFile}
+                    disabled={totalCount >= MAX_BOOKING_EVENT_ATTACHMENTS || uploadingFile}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    Upload file
+                  </Button>
+                </div>
+              </div>
+
+              {(attachments.length > 0 || queuedFiles.length > 0) && (
+                <div className="space-y-1.5">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Paperclip className="h-3.5 w-3.5 shrink-0 text-primary-text" />
+                        <span className="truncate font-medium text-fg">{att.file_name}</span>
+                        <span className="shrink-0 text-[11px] text-faint">{bytes(att.size_bytes)}</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={removingId === att.id}
+                        onClick={() => void handleRemoveStored(att.id)}
+                        aria-label={`Remove ${att.file_name}`}
+                        className="rounded p-1 text-muted transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-50"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  {queuedFiles.map((file, idx) => (
+                    <div
+                      key={`${file.name}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Paperclip className="h-3.5 w-3.5 shrink-0 text-primary-text" />
+                        <span className="truncate font-medium text-fg">{file.name}</span>
+                        <span className="shrink-0 text-[11px] text-faint">{bytes(file.size)} · queued</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))}
+                        aria-label={`Remove ${file.name}`}
+                        className="rounded p-1 text-muted transition-colors hover:bg-danger-soft hover:text-danger"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </Field>
         </div>
       </form>

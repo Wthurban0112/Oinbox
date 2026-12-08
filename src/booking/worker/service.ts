@@ -14,9 +14,12 @@ import { escapeHtml } from '../../worker/mail/html';
 import { sendTransactionalEmail } from '../../worker/services/send';
 import {
   BOOKING_LOCATION_LABELS,
+  MAX_BOOKING_EVENT_ATTACHMENTS,
+  MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
   type AvailableSlot,
   type BookingConfirmation,
+  type BookingEventAttachment,
   type BookingEventType,
   type BookingLocationType,
   type BookingRecord,
@@ -25,6 +28,7 @@ import {
   type UserAvailability,
 } from '../shared/types';
 import { descriptionHtmlToPlainText } from '../shared/description';
+import { createBookingLinkedSignatureRequest } from '../../esign/worker/service';
 import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
 import { buildIcsInvite } from './ics';
 import {
@@ -36,6 +40,13 @@ import {
   parseHhMm,
   zonedMinutesToUtc,
 } from './slots';
+import {
+  deleteBookingAttachmentFile,
+  getBookingAttachmentFile,
+  putBookingAttachmentFile,
+  sanitizeAttachmentFilename,
+  validateBookingAttachmentType,
+} from './storage';
 
 interface EventTypeRow {
   id: number;
@@ -48,6 +59,8 @@ interface EventTypeRow {
   location_type: BookingLocationType;
   location_value: string;
   is_active: number;
+  attachments_json?: string;
+  linked_signature_template_id?: string | null;
   created_at: number;
 }
 
@@ -209,6 +222,46 @@ export async function saveUserAvailability(
 
 // ── Authenticated Event Types CRUD ───────────────────────────────────────────────────────────
 
+function parseAttachmentsJson(raw: string | null | undefined): BookingEventAttachment[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is BookingEventAttachment =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        typeof item.file_name === 'string' &&
+        typeof item.r2_key === 'string' &&
+        typeof item.mime_type === 'string' &&
+        typeof item.size_bytes === 'number',
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function resolveLinkedSignatureTemplateId(
+  db: D1Database,
+  userId: number,
+  raw: string | null | undefined,
+): Promise<string | null> {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  const numericId = Number(trimmed);
+  if (!Number.isSafeInteger(numericId) || numericId <= 0) {
+    throw badRequest('Invalid E-Signature template selected.');
+  }
+  const tpl = await first<{ id: number }>(
+    db,
+    'SELECT id FROM signature_templates WHERE id = ? AND user_id = ?',
+    numericId,
+    userId,
+  );
+  if (!tpl) throw notFound('Linked E-Signature template not found.');
+  return String(tpl.id);
+}
+
 export async function listEventTypes(env: Env, user: SessionUser): Promise<BookingEventType[]> {
   const db = env.DB;
   const settings = await loadSettings(db);
@@ -225,36 +278,51 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
   );
   if (!rows.length) return [];
 
-  const counts = await all<{ event_type_id: number; cnt: number }>(
-    db,
-    `SELECT event_type_id, COUNT(*) AS cnt
-       FROM bookings
-      WHERE user_id = ? AND status = 'confirmed' AND start_time_utc >= ?
-      GROUP BY event_type_id`,
-    user.id,
-    Date.now(),
-  );
+  const [counts, templates] = await Promise.all([
+    all<{ event_type_id: number; cnt: number }>(
+      db,
+      `SELECT event_type_id, COUNT(*) AS cnt
+         FROM bookings
+        WHERE user_id = ? AND status = 'confirmed' AND start_time_utc >= ?
+        GROUP BY event_type_id`,
+      user.id,
+      Date.now(),
+    ),
+    all<{ id: number; title: string }>(
+      db,
+      'SELECT id, title FROM signature_templates WHERE user_id = ?',
+      user.id,
+    ).catch(() => [] as { id: number; title: string }[]),
+  ]);
   const countMap = new Map(counts.map((c) => [c.event_type_id, c.cnt]));
+  const templateTitleMap = new Map(templates.map((t) => [String(t.id), t.title]));
 
-  return rows.map((r) => ({
-    id: r.id,
-    userId: r.user_id,
-    mailboxId: r.mailbox_id,
-    mailboxAddress: r.mailbox_address,
-    hostName: r.host_name,
-    username,
-    slug: r.slug,
-    title: r.title,
-    description: r.description,
-    durationMinutes: r.duration_minutes,
-    locationType: r.location_type,
-    locationValue: r.location_value,
-    isActive: !!r.is_active,
-    upcomingCount: countMap.get(r.id) ?? 0,
-    bookingPath: publicBookingPath(username, r.slug),
-    bookingUrl: publicBookingUrl(settings.appUrl, username, r.slug),
-    createdAt: r.created_at,
-  }));
+  return rows.map((r) => {
+    const linkedId = r.linked_signature_template_id?.trim() || null;
+    const linkedTitle = linkedId ? (templateTitleMap.get(linkedId) ?? null) : null;
+    return {
+      id: r.id,
+      userId: r.user_id,
+      mailboxId: r.mailbox_id,
+      mailboxAddress: r.mailbox_address,
+      hostName: r.host_name,
+      username,
+      slug: r.slug,
+      title: r.title,
+      description: r.description,
+      durationMinutes: r.duration_minutes,
+      locationType: r.location_type,
+      locationValue: r.location_value,
+      isActive: !!r.is_active,
+      attachments: parseAttachmentsJson(r.attachments_json),
+      linkedSignatureTemplateId: linkedTitle ? linkedId : null,
+      linkedSignatureTemplateTitle: linkedTitle,
+      upcomingCount: countMap.get(r.id) ?? 0,
+      bookingPath: publicBookingPath(username, r.slug),
+      bookingUrl: publicBookingUrl(settings.appUrl, username, r.slug),
+      createdAt: r.created_at,
+    };
+  });
 }
 
 export async function createEventType(
@@ -269,6 +337,7 @@ export async function createEventType(
     locationType?: BookingLocationType;
     locationValue?: string;
     isActive?: boolean;
+    linkedSignatureTemplateId?: string | null;
   },
 ): Promise<BookingEventType> {
   const db = env.DB;
@@ -288,14 +357,15 @@ export async function createEventType(
   const locationType: BookingLocationType =
     input.locationType === 'phone' || input.locationType === 'in_person' ? input.locationType : 'custom_link';
   const cleanDescription = await sanitizeBookingDescription(input.description);
+  const linkedTemplateId = await resolveLinkedSignatureTemplateId(db, user.id, input.linkedSignatureTemplateId);
   const id = newId();
   const now = Date.now();
 
   await run(
     db,
     `INSERT INTO booking_event_types
-      (id, user_id, mailbox_id, slug, title, description, duration_minutes, location_type, location_value, is_active, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, user_id, mailbox_id, slug, title, description, duration_minutes, location_type, location_value, is_active, attachments_json, linked_signature_template_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
     id,
     user.id,
     mailboxId,
@@ -306,6 +376,7 @@ export async function createEventType(
     locationType,
     (input.locationValue ?? '').trim().slice(0, 500),
     input.isActive === false ? 0 : 1,
+    linkedTemplateId,
     now,
   );
 
@@ -334,6 +405,7 @@ export async function updateEventType(
     locationType?: BookingLocationType;
     locationValue?: string;
     isActive?: boolean;
+    linkedSignatureTemplateId?: string | null;
   },
 ): Promise<BookingEventType> {
   const db = env.DB;
@@ -363,12 +435,16 @@ export async function updateEventType(
       ? patch.locationType
       : existing.location_type;
   const cleanDescription = patch.description !== undefined ? await sanitizeBookingDescription(patch.description) : existing.description;
+  const linkedTemplateId =
+    patch.linkedSignatureTemplateId !== undefined
+      ? await resolveLinkedSignatureTemplateId(db, user.id, patch.linkedSignatureTemplateId)
+      : (existing.linked_signature_template_id ?? null);
 
   await run(
     db,
     `UPDATE booking_event_types
         SET mailbox_id = ?, slug = ?, title = ?, description = ?, duration_minutes = ?,
-            location_type = ?, location_value = ?, is_active = ?
+            location_type = ?, location_value = ?, is_active = ?, linked_signature_template_id = ?
       WHERE id = ? AND user_id = ?`,
     mailboxId,
     slug,
@@ -378,6 +454,7 @@ export async function updateEventType(
     locationType,
     patch.locationValue !== undefined ? patch.locationValue.trim().slice(0, 500) : existing.location_value,
     patch.isActive !== undefined ? (patch.isActive ? 1 : 0) : existing.is_active,
+    linkedTemplateId,
     id,
     user.id,
   );
@@ -388,9 +465,100 @@ export async function updateEventType(
   return updated;
 }
 
+export async function addEventTypeAttachment(
+  env: Env,
+  user: SessionUser,
+  eventTypeId: number,
+  file: { filename: string; contentType: string; bytes: Uint8Array },
+): Promise<BookingEventType> {
+  const db = env.DB;
+  const existing = await first<EventTypeRow>(db, 'SELECT * FROM booking_event_types WHERE id = ? AND user_id = ?', eventTypeId, user.id);
+  if (!existing) throw notFound('Event type not found.');
+  await assertMailbox(db, user, existing.mailbox_id);
+
+  const current = parseAttachmentsJson(existing.attachments_json);
+  if (current.length >= MAX_BOOKING_EVENT_ATTACHMENTS) {
+    throw badRequest(`You can attach up to ${MAX_BOOKING_EVENT_ATTACHMENTS} files per event type.`);
+  }
+
+  const currentBytes = current.reduce((sum, a) => sum + a.size_bytes, 0);
+  if (currentBytes + file.bytes.byteLength > MAX_BOOKING_EVENT_ATTACHMENTS_BYTES) {
+    throw badRequest('Total attachments per event type cannot exceed 5 MB.');
+  }
+
+  const fileName = sanitizeAttachmentFilename(file.filename);
+  const mimeType = validateBookingAttachmentType(fileName, file.contentType);
+  const attachmentId = randomToken(10);
+  const relativeKey = `booking/u${user.id}/m${existing.mailbox_id}/et-${existing.id}/${attachmentId}-${fileName}`;
+  const storedKey = await putBookingAttachmentFile(env, relativeKey, file.bytes, mimeType);
+
+  const next: BookingEventAttachment[] = [
+    ...current,
+    {
+      id: attachmentId,
+      file_name: fileName,
+      r2_key: storedKey,
+      mime_type: mimeType,
+      size_bytes: file.bytes.byteLength,
+    },
+  ];
+
+  await run(
+    db,
+    'UPDATE booking_event_types SET attachments_json = ? WHERE id = ? AND user_id = ?',
+    JSON.stringify(next),
+    eventTypeId,
+    user.id,
+  );
+
+  const list = await listEventTypes(env, user);
+  const updated = list.find((e) => e.id === eventTypeId);
+  if (!updated) throw notFound('Event type not found.');
+  return updated;
+}
+
+export async function removeEventTypeAttachment(
+  env: Env,
+  user: SessionUser,
+  eventTypeId: number,
+  attachmentId: string,
+): Promise<BookingEventType> {
+  const db = env.DB;
+  const existing = await first<EventTypeRow>(db, 'SELECT * FROM booking_event_types WHERE id = ? AND user_id = ?', eventTypeId, user.id);
+  if (!existing) throw notFound('Event type not found.');
+  await assertMailbox(db, user, existing.mailbox_id);
+
+  const current = parseAttachmentsJson(existing.attachments_json);
+  const target = current.find((a) => a.id === attachmentId);
+  if (!target) throw notFound('Attachment not found.');
+
+  const remaining = current.filter((a) => a.id !== attachmentId);
+  await run(
+    db,
+    'UPDATE booking_event_types SET attachments_json = ? WHERE id = ? AND user_id = ?',
+    JSON.stringify(remaining),
+    eventTypeId,
+    user.id,
+  );
+  await deleteBookingAttachmentFile(env, target.r2_key).catch(() => undefined);
+
+  const list = await listEventTypes(env, user);
+  const updated = list.find((e) => e.id === eventTypeId);
+  if (!updated) throw notFound('Event type not found.');
+  return updated;
+}
+
 export async function deleteEventType(env: Env, user: SessionUser, id: number): Promise<void> {
+  const existing = await first<EventTypeRow>(env.DB, 'SELECT * FROM booking_event_types WHERE id = ? AND user_id = ?', id, user.id);
+  if (!existing) throw notFound('Event type not found.');
+  const attachments = parseAttachmentsJson(existing.attachments_json);
+
   const res = await run(env.DB, 'DELETE FROM booking_event_types WHERE id = ? AND user_id = ?', id, user.id);
   if (!res.meta.changes) throw notFound('Event type not found.');
+
+  if (attachments.length) {
+    await Promise.allSettled(attachments.map((a) => deleteBookingAttachmentFile(env, a.r2_key)));
+  }
 }
 
 // ── Public Event Lookup & Slot Calculation (/book/:username/:slug) ───────────────────────────
@@ -549,6 +717,50 @@ export async function createPublicBooking(
   const eventDescriptionPlain = descriptionHtmlToPlainText(ev.description);
   const eventDescriptionEmailHtml = await renderBookingDescriptionEmailHtml(ev.description);
 
+  // 1. Auto-create a personalized E-Signature request if this Event Type links a template.
+  let autoSignature: {
+    id: number;
+    templateTitle: string;
+    signingPath: string;
+    signingUrl: string;
+  } | null = null;
+  const linkedTplId = ev.linked_signature_template_id ? Number(ev.linked_signature_template_id) : 0;
+  if (Number.isSafeInteger(linkedTplId) && linkedTplId > 0) {
+    const createdSig = await createBookingLinkedSignatureRequest(env, {
+      userId: ev.user_id,
+      mailboxId: ev.mailbox_id,
+      senderName: ev.host_name,
+      senderEmail: ev.mailbox_address,
+      templateId: linkedTplId,
+      signerName: guestName,
+      signerEmail: guestEmail,
+      bookingTitle: ev.title,
+      bookingId: id,
+    }).catch(() => null);
+    if (createdSig) {
+      autoSignature = {
+        id: createdSig.id,
+        templateTitle: createdSig.templateTitle,
+        signingPath: createdSig.signingPath,
+        signingUrl: createdSig.signingUrl,
+      };
+    }
+  }
+
+  // 2. Fetch any static confirmation attachments from R2 (or D1 fallback).
+  const staticAttachmentMeta = parseAttachmentsJson(ev.attachments_json);
+  const staticAttachments: Array<{ filename: string; contentType: string; content: Uint8Array }> = [];
+  for (const meta of staticAttachmentMeta) {
+    const bytes = await getBookingAttachmentFile(env, meta.r2_key).catch(() => null);
+    if (bytes && bytes.byteLength > 0) {
+      staticAttachments.push({
+        filename: meta.file_name,
+        contentType: meta.mime_type || 'application/octet-stream',
+        content: bytes,
+      });
+    }
+  }
+
   const ics = buildIcsInvite({
     uid: bookingUid(id, ev.mailbox_address),
     method: 'REQUEST',
@@ -559,6 +771,7 @@ export async function createPublicBooking(
     description: [
       `Event: ${ev.title}`,
       eventDescriptionPlain ? `\n${eventDescriptionPlain}\n` : '',
+      autoSignature ? `Review & Sign (${autoSignature.templateTitle}): ${autoSignature.signingUrl}` : '',
       `Host: ${ev.host_name} <${ev.mailbox_address}>`,
       `Guest: ${guestName} <${guestEmail}>`,
       `Location: ${locationDisplay}`,
@@ -580,6 +793,8 @@ export async function createPublicBooking(
     content: new Uint8Array(Buffer.from(ics, 'utf8')),
   };
 
+  const guestAttachments = [icsAttachment, ...staticAttachments];
+
   const guestText = [
     `Hi ${guestName},`,
     '',
@@ -589,19 +804,36 @@ export async function createPublicBooking(
     `When: ${friendlyGuest}`,
     `Where: ${locationDisplay}`,
     guestNotes ? `Notes: ${guestNotes}` : '',
+    autoSignature ? `\nAction required — Review & Sign "${autoSignature.templateTitle}": ${autoSignature.signingUrl}` : '',
     '',
-    'A calendar invite (invite.ics) is attached to this email.',
+    staticAttachments.length
+      ? `Attached: invite.ics and ${staticAttachments.map((a) => a.filename).join(', ')}.`
+      : 'A calendar invite (invite.ics) is attached to this email.',
     `Need to cancel? ${cancelUrl}`,
   ]
     .filter((line, i, arr) => line !== '' || arr[i - 1] !== '')
     .join('\n');
 
+  const signatureCalloutHtml = autoSignature
+    ? `<div style="margin:16px 0;padding:14px 16px;border-radius:10px;background:#eef0ff;border:1px solid #c7d2fe;color:#1e1b4b">
+        <div style="font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:#4338ca;margin-bottom:4px">Document to Review &amp; Sign</div>
+        <p style="margin:0 0 12px 0;font-size:14px;color:#1e1b4b">Please review and sign <strong>${escapeHtml(autoSignature.templateTitle)}</strong> ahead of our meeting.</p>
+        <a href="${escapeHtml(autoSignature.signingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#4f46e5;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px">Review &amp; Sign Document</a>
+        <div style="margin-top:8px;font-size:12px;color:#4338ca;word-break:break-all">${escapeHtml(autoSignature.signingUrl)}</div>
+      </div>`
+    : '';
+
   const guestHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
     <p>Hi ${escapeHtml(guestName)},</p>
     <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(ev.host_name)} is confirmed.</p>
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
+    ${signatureCalloutHtml}
     <p><strong>When:</strong> ${escapeHtml(friendlyGuest)}<br/><strong>Where:</strong> ${escapeHtml(locationDisplay)}${guestNotes ? `<br/><strong>Notes:</strong> ${escapeHtml(guestNotes)}` : ''}</p>
-    <p>A calendar invite (<code>invite.ics</code>) is attached to this email.</p>
+    <p>${
+      staticAttachments.length
+        ? `A calendar invite (<code>invite.ics</code>) and ${staticAttachments.length === 1 ? `<code>${escapeHtml(staticAttachments[0].filename)}</code>` : `${staticAttachments.length} attached files`} are included with this email.`
+        : 'A calendar invite (<code>invite.ics</code>) is attached to this email.'
+    }</p>
     <p style="font-size:12px;color:#555">Need to cancel? <a href="${escapeHtml(cancelUrl)}" style="color:#4f46e5;text-decoration:underline">${escapeHtml(cancelUrl)}</a></p>
   </div>`;
 
@@ -613,6 +845,8 @@ export async function createPublicBooking(
     `Where: ${locationDisplay}`,
     eventDescriptionPlain ? `Event details:\n${eventDescriptionPlain}` : '',
     guestNotes ? `Notes: ${guestNotes}` : '',
+    autoSignature ? `Auto-generated E-Signature Request (DOC-${autoSignature.id} · ${autoSignature.templateTitle}): ${autoSignature.signingUrl}` : '',
+    staticAttachments.length ? `Guest received static attachments: ${staticAttachments.map((a) => a.filename).join(', ')}` : '',
     `Cancel link: ${cancelUrl}`,
   ]
     .filter(Boolean)
@@ -626,7 +860,7 @@ export async function createPublicBooking(
       subject: `Confirmed: ${ev.title} (${friendlyGuest})`,
       text: guestText,
       html: guestHtml,
-      attachments: [icsAttachment],
+      attachments: guestAttachments,
     }),
     sendTransactionalEmail(env, {
       mailboxId: ev.mailbox_id,
@@ -658,6 +892,8 @@ export async function createPublicBooking(
     cancelUrl,
     icsDownloadUrl: `/api/public/book/ics/${cancelToken}`,
     emailSent: guestSend.sent,
+    attachedFilesCount: staticAttachments.length,
+    signatureRequest: autoSignature,
   };
 }
 
