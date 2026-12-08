@@ -16,6 +16,7 @@ export interface MailboxRow {
   auto_reply: string | null;
   forward_to: string;
   ai_auto_draft_enabled?: number;
+  proactive_followup_enabled?: number;
   custom_ai_prompt?: string;
   state: number;
   created_at: number;
@@ -94,6 +95,7 @@ export interface MailboxSummary {
   unread: number;
   isCatchAll: boolean;
   aiAutoDraftEnabled: boolean;
+  proactiveFollowupEnabled: boolean;
   customAiPrompt: string;
   createdAt: number;
 }
@@ -128,6 +130,7 @@ export async function listMailboxesAdmin(db: D1Database): Promise<MailboxSummary
       unread: c?.unread ?? 0,
       isCatchAll: catchAllIds.has(b.id),
       aiAutoDraftEnabled: !!b.ai_auto_draft_enabled,
+      proactiveFollowupEnabled: !!b.proactive_followup_enabled,
       customAiPrompt: b.custom_ai_prompt ?? '',
       createdAt: b.created_at,
     };
@@ -193,19 +196,21 @@ export async function updateMailbox(
     autoReply?: AutoReply | null;
     forwardTo?: string[];
     aiAutoDraftEnabled?: boolean;
+    proactiveFollowupEnabled?: boolean;
     customAiPrompt?: string;
   },
 ): Promise<void> {
   const m = await getMailbox(db, id);
   await run(
     db,
-    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, custom_ai_prompt = ? WHERE id = ?',
+    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, proactive_followup_enabled = ?, custom_ai_prompt = ? WHERE id = ?',
     patch.displayName?.trim() ?? m.display_name,
     patch.kind ?? m.kind,
     patch.signature === undefined ? m.signature : await sanitizeSignature(patch.signature),
     patch.autoReply === undefined ? m.auto_reply : patch.autoReply ? JSON.stringify(patch.autoReply) : null,
     patch.forwardTo === undefined ? m.forward_to : JSON.stringify(patch.forwardTo),
     patch.aiAutoDraftEnabled === undefined ? (m.ai_auto_draft_enabled ?? 0) : patch.aiAutoDraftEnabled ? 1 : 0,
+    patch.proactiveFollowupEnabled === undefined ? (m.proactive_followup_enabled ?? 0) : patch.proactiveFollowupEnabled ? 1 : 0,
     patch.customAiPrompt === undefined ? (m.custom_ai_prompt ?? '') : patch.customAiPrompt.trim().slice(0, 8000),
     id,
   );
@@ -217,6 +222,7 @@ export function mailboxSettings(m: MailboxRow) {
     autoReply: parseJson<AutoReply | null>(m.auto_reply, null),
     forwardTo: parseJson<string[]>(m.forward_to, []),
     aiAutoDraftEnabled: !!m.ai_auto_draft_enabled,
+    proactiveFollowupEnabled: !!m.proactive_followup_enabled,
     customAiPrompt: m.custom_ai_prompt ?? '',
   };
 }

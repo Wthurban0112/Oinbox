@@ -34,6 +34,7 @@ No per-seat fees, no servers to run, no vendor holding your mail.
 - [AI Assistant](#ai-assistant)
 - [Calendar & Booking](#calendar--booking)
 - [Contracts & E-Sign](#contracts--e-sign)
+- [Activity Center & Proactive Follow-Ups](#activity-center--proactive-follow-ups)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Deploy](#deploy)
@@ -98,13 +99,21 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 
 **Calendar & Booking (Cal.com-style)**
 - Native serverless scheduling tab (**Calendar & Booking**) to configure weekly working hours, IANA timezone, and Event Types tied to your business mailboxes.
+- Rich Text & Raw HTML Event Type description editor (Bold, Italic, Underline, `H1`–`H6` headings, Font-Size `A↓`/`px`/`A↑` controls, lists, hyperlinks, raw HTML `</>` mode, and safe HTML paste) with server/client XSS sanitization, styled HTML emails, and URL-preserving plain-text `.ics` invites.
+- Static Confirmation Email Attachments (up to 3 files / 5 MB total in R2 `DOCS_BUCKET` with `<1 MB` D1 fallback) bundled automatically alongside `invite.ics`, plus optional **Auto-Generate E-Signature Link on Booking** to embed a personalized `/sign/:signing_token` contract link in the confirmation email and calendar invite.
 - Public `/book/:username/:slug` booking pages with automatic guest timezone detection, live conflict-free slot calculation, and self-service `/book/cancel/:cancel_token` cancellation pages.
 - Pure TypeScript RFC 5545 `.ics` calendar invites emailed automatically to both host and guest on confirmation and cancellation.
 
 **Contracts & E-Sign (DocuSeal-style)**
-- Native **Contracts & E-Sign** tab with a browser-based `pdfjs-dist` visual PDF field editor (click and drag **Signature**, **Initials**, **Date**, and **Text** fields onto exact page coordinates).
-- Public mobile-friendly `/sign/:signing_token` portal with draw/type signature pad, `viewed` IP/User-Agent tracking, and **"Adopt & Sign"** sealing.
-- Server-side `pdf-lib` coordinate stamping, appended **Certificate of Completion & Audit Trail** page, finalized **SHA-256** digest via Web Crypto, R2 `DOCS_BUCKET` storage (with automatic ≤1.5 MB D1 fallback), and automatic sealed PDF emails to both parties.
+- Native **Contracts & E-Sign** tab with a browser-based `pdfjs-dist` visual PDF field editor (click and drag **Signature**, **Initials**, **Date**, and **Text** fields assigned to **Party B** or **Party A** countersigners).
+- Public mobile-friendly `/sign/:signing_token` portal with draw/type signature pad, `viewed` IP/User-Agent tracking, **"Adopt & Sign"** sealing, post-signing custom packets (`separate_attachment` or `merge_into_pdf`), and **Chain-to-Booking** CTA links.
+- One-click **Resend Email** on pending/viewed requests plus explicit provider delivery-failure warning banners and `email_failed` audit trail events.
+- Server-side `pdf-lib` coordinate stamping, appended **Certificate of Completion & Audit Trail** page, finalized **SHA-256** digest via Web Crypto, R2 `DOCS_BUCKET` storage (with automatic ≤1.5 MB D1 fallback), and automatic sealed PDF emails to all parties.
+
+**Activity Center & Proactive Follow-Ups**
+- Top-bar **Activity Bell (`🔔`)** with unread badge and slide-over **Activity Center** drawer unifying AI auto-drafts, bookings, e-signature views/completions, and follow-up nudges across your mailboxes, with type filters, click-to-jump navigation, and **Mark all as read**.
+- Visibility-aware live polling (pauses automatically when the browser tab is hidden) with dismissible pop-up notification banners and an optional **Browser Desktop Notifications** toggle.
+- Neuron-safe Proactive Follow-Up Reminders running via daily Cloudflare Cron (`"0 14 * * *"`) or manual trigger: 0-neuron alerts for contracts unsigned > 48h, plus opt-in per-mailbox follow-up drafts for unanswered sent threads > 72h (capped at 3 lightweight Workers AI drafts per run, saved strictly as Drafts).
 
 **Security**
 - HTML mail is sanitized and sandboxed, and remote images are blocked until you allow them.
@@ -149,11 +158,11 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 | Part | What it does |
 | --- | --- |
 | **Cloudflare Email Routing** | Receives mail for your domains and hands it to the Worker |
-| **One Worker** | Runs the web app, mail/booking/e-sign APIs, inbound mail handling, `pdf-lib` PDF sealing, and scheduled jobs |
-| **One D1 database** | Stores mailboxes, messages, users, availability/bookings, contract templates/audit trails, and settings (self-initializing on first request) |
-| **Cloudflare Workers AI** | Powers the collapsible AI side panel and optional per-mailbox inbound auto-drafting (with optional external AI providers) |
-| **A sending provider** | Delivers outgoing mail, `.ics` booking confirmations, and sealed PDF contracts (Resend, Brevo, Mailjet, Cloudflare or SMTP), with fallback between them |
-| **R2 (`DOCS_BUCKET` / optional)** | Stores PDF contract templates & sealed e-signatures (with automatic ≤1.5 MB D1 fallback if unbound), plus optional large email attachments |
+| **One Worker** | Runs the web app, mail/booking/e-sign/activity APIs, inbound mail handling, `pdf-lib` PDF sealing, and scheduled jobs (including daily proactive follow-ups) |
+| **One D1 database** | Stores mailboxes, messages, users, availability/bookings, contract templates/audit trails, activity logs, and settings (self-initializing on first request) |
+| **Cloudflare Workers AI** | Powers the collapsible AI side panel, optional per-mailbox inbound auto-drafting, and capped proactive follow-up drafts (with optional external AI providers) |
+| **A sending provider** | Delivers outgoing mail, `.ics` booking confirmations (with attachments & e-sign links), and sealed PDF contracts (Resend, Brevo, Mailjet, Cloudflare or SMTP), with fallback between them |
+| **R2 (`DOCS_BUCKET` / optional)** | Stores PDF contract templates, sealed e-signatures, and booking confirmation attachments (with automatic D1 chunked fallback if unbound), plus optional large email attachments |
 
 ## AI Assistant
 
@@ -178,17 +187,20 @@ This fork infuses AI email assistant capabilities inspired by [cloudflare/agenti
 
 ## Calendar & Booking
 
-A native, Cal.com-style scheduling module (`src/booking/*`) running 100% serverlessly on Cloudflare Workers + D1—with zero external servers and self-initializing D1 tables (`booking_event_types`, `booking_availability`, `bookings`).
+A native, Cal.com-style scheduling module (`src/booking/*`) running 100% serverlessly on Cloudflare Workers + D1—with zero external servers and self-initializing D1 tables (`booking_event_types`, `booking_availability`, `bookings`, `booking_file_chunks`).
 
 - **Dashboard ("Calendar & Booking" tab — `/calendar`):**
   - Configure weekly working hours (Sun–Sat) and your IANA timezone once across all event types.
   - Create, toggle, and edit Event Types (e.g., *30-Min Intro Call*) tied to any of your business mailboxes, with duration (`15–120 min`), location type (**Video / Custom Link**, **Phone Call**, **In-Person**), and one-click **Copy Booking Link**.
+  - **Rich Text & Raw HTML Description Editor:** Format Event Type descriptions with a full visual toolbar (**Bold**, **Italic**, **Underline**, `H1`–`H6` headings, Font-Size `A↓` / pixel selector `12px–48px` / `A↑`, bullet & numbered lists, and inline hyperlinks) or toggle **Raw HTML (`</>`)** to paste custom HTML directly—preserving safe inline typography styles (`font-size`, `line-height`, `color`, `text-align`, etc.). Content is XSS-sanitized both server-side via Cloudflare `HTMLRewriter` and client-side via `DOMPurify`, rendered cleanly on the public booking page and HTML confirmation email, and automatically converted to URL- & bullet-preserving plain text for `.ics` invites.
+  - **Confirmation Email Attachments:** Upload up to **3 static files** per Event Type (PDF, DOCX/DOC, PNG/JPG/WEBP, max **5 MB** total) stored in R2 `DOCS_BUCKET` (with automatic `<1 MB` chunked D1 fallback in `booking_file_chunks`), bundled automatically alongside `invite.ics` when a guest books, and cleanly deleted from R2/D1 when removed or when the Event Type is deleted.
+  - **Auto-Generate E-Signature Link on Booking:** Optionally link any saved E-Signature template (`linked_signature_template_id`) to an Event Type. When a guest confirms a booking, OpenInbox automatically creates a personalized `/sign/:signing_token` request pre-filled with the guest's name and email and embeds a prominent **"Review & Sign Document"** callout inside the booking confirmation email, the `.ics` event description, and the Booking Confirmed page.
   - View upcoming and past/cancelled bookings with `.ics` downloads and one-click host cancellation.
 - **Public Booking & Cancellation Pages (no login required):**
   - `/book/:username/:slug` automatically detects the visitor's browser timezone (with a timezone dropdown override), computes real-time open slots against `booking_availability` and confirmed `bookings` (preventing double-booking), and collects Guest Name, Email, and Notes.
   - `/book/cancel/:cancel_token` lets guests cancel cleanly and immediately frees up the slot.
 - **Native `.ics` Calendar Invites:**
-  - Pure TypeScript RFC 5545 `.ics` files (`METHOD:REQUEST` on confirm, `METHOD:CANCEL` on cancel) are attached and emailed automatically to both the host's business mailbox and the guest using OpenInbox's outbound mailer, including the cancellation link.
+  - Pure TypeScript RFC 5545 `.ics` files (`METHOD:REQUEST` on confirm, `METHOD:CANCEL` on cancel) are attached and emailed automatically to both the host's business mailbox and the guest using OpenInbox's outbound mailer, including any static attachments, auto-generated signing link, and cancellation link.
 - **AI Side Panel Integration:**
   - Strictly scoped to the signed-in `user_id`, the AI tools `get_booking_links` and `get_upcoming_bookings` let you ask *"Draft a reply with my open slots and booking link"* right inside any Mail thread.
 
@@ -198,8 +210,9 @@ A native, DocuSeal-style PDF e-signature and cryptographic sealing module (`src/
 
 - **Dashboard ("Contracts & E-Sign" tab — `/esign`):**
   - **Visual Multi-Party Template Field Editor:** Upload any PDF (Mutual NDA, Service Agreement, etc.) or generate a ready-to-use **Starter Mutual NDA**, render every page in the browser via `pdfjs-dist`, and click/drag to place **Signature**, **Initials**, **Date**, and **Text** fields assigned to either **Party B (External Recipient)** or **Party A (Internal Countersigner)** with color-coded role badges.
-  - **Post-Signing Packet & Chain to Booking:** Attach an optional custom file per template (e.g., *Company Policy*, *Onboarding Guide*, or *Welcome Packet*) stored in R2 (`DOCS_BUCKET` or D1 fallback), choose whether to send it as a **separate email attachment** (`separate_attachment`) or **merge its PDF pages directly before the Audit Certificate** (`merge_into_pdf`), and optionally link any Phase 1 Booking Event Type for a one-click **"Schedule Your Kickoff Call"** CTA upon completion.
+  - **Post-Signing Packet & Chain to Booking:** Attach an optional custom file per template (e.g., *Company Policy*, *Onboarding Guide*, or *Welcome Packet*) stored in R2 (`DOCS_BUCKET` or D1 fallback), choose whether to send it as a **separate email attachment** (`separate_attachment`) or **merge its PDF pages directly before the Audit Certificate** (`merge_into_pdf`), and optionally link any Booking Event Type for a one-click **"Schedule Your Kickoff Call"** CTA upon completion.
   - **Single-Signer or Dual-Company Countersigning:** Send single-signer requests or add an internal countersigner with sequential signing order (e.g., External Recipient signs first → automatically emails Internal Countersigner → seals and distributes only after all parties sign), track per-party status pills (`waiting`, `pending`, `viewed`, `signed`, `declined`), copy unique `/sign/:signing_token` links, inspect chronological audit logs + SHA-256 hashes, and download finalized sealed PDFs.
+  - **Resend Email & Delivery Failure Alerts:** Click **Resend Email** (`POST /api/esign/requests/:id/resend`) on any `pending` or `viewed` request to re-deliver the signing invite to the currently active signer (single- or two-party), with explicit warning banners and `email_failed` audit trail events whenever a sending provider rejects an invite email.
 - **Public Signing Portal (`/sign/:signing_token` — no login required):**
   - Mobile-friendly signing room matching OpenInbox's light/dark theme, with a live multi-party progress strip and read-only previews of earlier signers' stamped fields when countersigning.
   - Automatically records `viewed_at`, `CF-Connecting-IP`, and browser `User-Agent` per signer on first open.
@@ -211,6 +224,23 @@ A native, DocuSeal-style PDF e-signature and cryptographic sealing module (`src/
   - Stores PDFs in Cloudflare R2 (`DOCS_BUCKET` → `openinbox-documents`) with an automatic chunked D1 fallback (up to 1.5 MB) if `DOCS_BUCKET` is not bound yet, and emails the sealed PDF (plus any `separate_attachment` custom packet and booking CTA) to all signing parties and the sender's business mailbox.
 - **AI Side Panel Integration:**
   - Strictly scoped to the signed-in `user_id`, the AI tools `list_signature_templates` and `create_signature_request` (with optional `countersignerName` / `countersignerEmail`) let you ask *"Draft an NDA reply for this lead"* to generate a personalized `/sign/:signing_token` link and insert it straight into your reply draft.
+
+## Activity Center & Proactive Follow-Ups
+
+A unified, 100% serverless real-time Command Center (`src/activity/*`) built on Cloudflare Workers + D1 with zero external messaging dependencies, self-initializing D1 schema (`activity_logs` + `mailboxes.proactive_followup_enabled`), and strict `user_id` multi-tenant isolation.
+
+- **Centralized Event Feed (`src/activity/logger.ts`):**
+  - Automatically records background events across all of your accessible business mailboxes—**AI auto-drafts** (`ai.draft_created`), **bookings created & cancelled** (`booking.created`, `booking.cancelled`), **e-signature documents viewed & completed** (`document.viewed`, `document.signed`), and **proactive follow-up nudges** (`followup.nudged`)—wrapped safely so logging never interrupts primary email, booking, or signing flows.
+- **Top-Bar Activity Bell & Slide-Over Drawer:**
+  - Click the **Activity Bell (`🔔`)** with its live unread count badge in the top navigation bar to open the slide-over **Activity Center** drawer.
+  - Filter chronologically by **`All`**, **`AI Drafts`**, **`Bookings`**, **`Signatures`**, or **`Follow-Ups`**, mark individual items or **Mark all as read**, and click any item to mark it read and jump directly to the relevant thread/draft, booking, or contract.
+- **Live Pop-Up Toast Banners & Browser Desktop Notifications:**
+  - Polls `/api/activity/unread` lightly every 20 seconds while the app is open—and **automatically pauses when the browser tab is hidden** (`document.visibilityState`) to conserve Cloudflare D1 reads.
+  - Displays a sleek, dismissible **pop-up banner** in the bottom-right corner with a quick-open button whenever a new unread event arrives, plus an optional **Browser Desktop Notifications** toggle in the drawer header using the native browser `Notification` API so you see OS-level alerts even when minimized.
+- **Neuron-Safe Proactive Follow-Up Reminders (Daily Cron + Manual Trigger):**
+  - Runs once daily via Cloudflare Cron (`"0 14 * * *"`) or on demand from the drawer's **Check Follow-Ups** button (`POST /api/activity/run-followups`).
+  - **Unsigned Contracts (> 48h — 0 AI Neurons):** Pure SQL checks detect `pending`/`viewed` e-signature requests older than 48 hours and log deterministic `followup.nudged` activity items with zero AI token spend.
+  - **Unanswered Sent Threads (> 72h — Opt-In & Hard-Capped):** For mailboxes where **Proactive follow-up drafts** (`proactive_followup_enabled`) is turned on in **Mail settings → AI Assistant**, SQL locates sent threads with no reply after 72 hours, drafts a concise check-in using lightweight `@cf/meta/llama-3.1-8b-instruct` (**hard-capped at 3 threads per daily run** to stay comfortably within Workers AI's free tier), saves each follow-up strictly in **Drafts** for human review, and deduplicates so no thread or contract is nudged twice.
 
 ## Deploy
 
@@ -349,8 +379,9 @@ These are planned or in progress and are **not available yet**:
 
 - [ ] **Inbox API:** a REST API with per-user API keys to list, read, search and send mail, so apps, scripts and automations can use your mailboxes.
 - [x] **AI email assistant** with [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) & multi-provider support: collapsible side panel to summarize threads, search mailboxes, draft/refine replies, check availability, and generate NDA signing links, plus opt-in per-mailbox inbound auto-drafting.
-- [x] **Calendar & Booking:** native Cal.com-style weekly availability, public `/book/:username/:slug` booking pages, automatic `.ics` invites, and AI scheduling tools.
-- [x] **Contracts & E-Sign:** native DocuSeal-style PDF template field editor (`pdfjs-dist`), public `/sign/:signing_token` portal, `pdf-lib` sealing with SHA-256 Certificate of Completion, R2 storage + D1 fallback, and AI contract drafting tools.
+- [x] **Calendar & Booking:** native Cal.com-style weekly availability, Rich Text & Raw HTML descriptions, confirmation email attachments, auto-generated E-Signature links, public `/book/:username/:slug` booking pages, automatic `.ics` invites, and AI scheduling tools.
+- [x] **Contracts & E-Sign:** native DocuSeal-style multi-party PDF template field editor (`pdfjs-dist`), public `/sign/:signing_token` portal, `pdf-lib` sealing with SHA-256 Certificate of Completion, post-signing custom packets & chain-to-booking, Resend Email + delivery diagnostics, R2 storage + D1 fallback, and AI contract drafting tools.
+- [x] **Activity Center & Proactive Follow-Ups:** top-bar unread bell + slide-over event drawer, visibility-aware live pop-up banners + browser desktop notifications, and neuron-safe daily cron + manual proactive follow-up reminders.
 - [ ] **Webhooks** for incoming mail.
 
 Ideas and pull requests for any of these are welcome.

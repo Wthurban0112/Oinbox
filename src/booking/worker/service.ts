@@ -28,6 +28,7 @@ import {
   type UserAvailability,
 } from '../shared/types';
 import { descriptionHtmlToPlainText } from '../shared/description';
+import { logActivity } from '../../activity/logger';
 import { createBookingLinkedSignatureRequest } from '../../esign/worker/service';
 import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
 import { buildIcsInvite } from './ics';
@@ -872,6 +873,15 @@ export async function createPublicBooking(
     }),
   ]);
 
+  await logActivity(db, {
+    userId: ev.user_id,
+    mailboxId: ev.mailbox_id,
+    eventType: 'booking.created',
+    title: `New Booking: ${ev.title} with ${guestName}`,
+    description: `${friendlyHost} · ${guestEmail}`,
+    actionUrl: '/calendar?tab=bookings',
+  });
+
   return {
     id,
     eventTypeTitle: ev.title,
@@ -1018,6 +1028,15 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string): 
       attachments: [icsAttachment],
     }),
   ]);
+
+  await logActivity(env.DB, {
+    userId: row.user_id,
+    mailboxId: row.mailbox_id,
+    eventType: 'booking.cancelled',
+    title: `Booking Cancelled: ${row.et_title} with ${row.guest_name}`,
+    description: `${friendlyTime}${reason?.trim() ? ` · Reason: ${reason.trim()}` : ''}`,
+    actionUrl: '/calendar?tab=bookings',
+  });
 }
 
 export async function cancelBookingByToken(env: Env, cancelToken: string, reason?: string): Promise<void> {

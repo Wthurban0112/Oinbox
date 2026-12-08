@@ -39,6 +39,7 @@ export interface Mailbox {
   canSend: boolean;
   signature: string;
   aiAutoDraftEnabled?: boolean;
+  proactiveFollowupEnabled?: boolean;
   state: number;
   addresses: { id: number; address: string; isPrimary: boolean; displayName: string | null }[];
   labels: Label[];

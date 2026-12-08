@@ -80,6 +80,7 @@ export const updateMailboxSchema = z.object({
   autoReply: autoReplySchema.nullable().optional(),
   forwardTo: z.array(z.string().trim().max(254)).max(5).optional(),
   aiAutoDraftEnabled: z.boolean().optional(),
+  proactiveFollowupEnabled: z.boolean().optional(),
   customAiPrompt: z.string().max(8000).optional(),
 });
 

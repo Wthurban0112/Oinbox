@@ -20,6 +20,7 @@ interface BoxSettings {
   autoReply: { enabled: boolean; subject: string; body: string; startAt?: number | null; endAt?: number | null } | null;
   forwardTo: string[];
   aiAutoDraftEnabled: boolean;
+  proactiveFollowupEnabled?: boolean;
   customAiPrompt: string;
   displayName: string;
   destinations: { address: string; verified: boolean }[];
@@ -196,6 +197,20 @@ function AiAssistant({ box }: { box: Mailbox }) {
         <Alert tone="neutral">
           Draft-only by design: Workers AI saves suggested replies into your Drafts folder for review and never sends emails automatically. Bulk mail, mailing lists, no-reply addresses, and suspected prompt-injection attempts are skipped.
         </Alert>
+        <div className="flex items-start justify-between gap-4 rounded-xl border border-border bg-surface-2/40 p-3.5">
+          <div className="space-y-0.5">
+            <div className="text-[13px] font-medium text-fg">Proactive follow-up drafts (72h)</div>
+            <p className="text-xs text-muted">
+              Once daily, drafts polite follow-up replies in Drafts for sent emails with no reply after 72 hours (hard-capped at 3 threads/day to protect free-tier AI neurons).
+            </p>
+          </div>
+          <Switch
+            checked={!!s.proactiveFollowupEnabled}
+            onChange={(v) => setS({ ...s, proactiveFollowupEnabled: v })}
+            disabled={!box.canSend}
+            label="Proactive follow-up drafts"
+          />
+        </div>
         <Field
           label="Custom AI instructions"
           hint="Optional tone, business context, FAQs, or sign-off rules applied to both inbound auto-drafts and the AI Assistant side panel for this mailbox."
@@ -216,8 +231,12 @@ function AiAssistant({ box }: { box: Mailbox }) {
             onClick={() =>
               save(
                 'ai',
-                { aiAutoDraftEnabled: !!s.aiAutoDraftEnabled, customAiPrompt: s.customAiPrompt ?? '' },
-                s.aiAutoDraftEnabled ? 'AI auto-drafting enabled' : 'AI settings saved',
+                {
+                  aiAutoDraftEnabled: !!s.aiAutoDraftEnabled,
+                  proactiveFollowupEnabled: !!s.proactiveFollowupEnabled,
+                  customAiPrompt: s.customAiPrompt ?? '',
+                },
+                'AI & follow-up settings saved',
               )
             }
           >

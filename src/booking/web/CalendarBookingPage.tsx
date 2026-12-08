@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   Calendar,
@@ -63,11 +64,21 @@ function LocationIcon({ type }: { type: BookingLocationType }) {
 }
 
 export default function CalendarBookingPage() {
-  const [tab, setTab] = useState<'events' | 'availability' | 'bookings'>('events');
+  const [searchParams] = useSearchParams();
+  const initialTab = (() => {
+    const t = searchParams.get('tab');
+    return t === 'bookings' || t === 'availability' ? t : 'events';
+  })();
+  const [tab, setTab] = useState<'events' | 'availability' | 'bookings'>(initialTab);
   const [bookingScope, setBookingScope] = useState<'upcoming' | 'past'>('upcoming');
   const [editing, setEditing] = useState<BookingEventType | 'new' | null>(null);
   const [deleting, setDeleting] = useState<BookingEventType | null>(null);
   const [cancelling, setCancelling] = useState<BookingRecord | null>(null);
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'bookings' || t === 'availability' || t === 'events') setTab(t);
+  }, [searchParams]);
 
   const toast = useToast();
   const invalidate = useInvalidate();

@@ -31,8 +31,8 @@
     }
   ],
   "triggers": {
-    // Every minute: due tasks (scheduled sends, snoozes, retries). Daily: maintenance.
-    "crons": ["* * * * *", "17 3 * * *"]
+    // Every minute: due tasks (scheduled sends, snoozes, retries). Daily: maintenance (03:17 UTC) & proactive follow-ups (14:00 UTC).
+    "crons": ["* * * * *", "17 3 * * *", "0 14 * * *"]
   },
   "observability": {
     "enabled": true
