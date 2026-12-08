@@ -15,6 +15,9 @@ export interface ActivityLogItem {
   id: string;
   userId: string;
   mailboxId: string | null;
+  mailboxAddress?: string | null;
+  brandLabel?: string | null;
+  brandColor?: string | null;
   eventType: ActivityEventType;
   title: string;
   description: string;

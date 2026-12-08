@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { NavLink } from 'react-router';
-import { AlarmClock, Archive, AtSign, CalendarClock, ChevronDown, FileText, Inbox, Layers, Mails, OctagonAlert, Send, Settings, SquarePen, Star, Trash2, UserCheck, UsersRound, X } from 'lucide-react';
+import { AlarmClock, Archive, CalendarClock, ChevronDown, FileText, Inbox, Layers, Mails, OctagonAlert, Send, Settings, SquarePen, Star, Trash2, UserCheck, UsersRound, X } from 'lucide-react';
 import { cn, storageGet, storageSet } from '../../lib/utils';
 import { useSession } from '../../lib/session';
 import type { Mailbox } from '../../lib/types';
 import { LogoMark } from '../../components/Logo';
 import { Avatar } from '../../components/ui/misc';
 import { labelDot } from './labels';
+import { resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 
 const FOLDERS = [
   { view: 'inbox', label: 'Inbox', Icon: Inbox },
@@ -75,6 +76,7 @@ export function MailSidebar({
   mailboxes,
   current,
   view,
+  unreadOnly = false,
   onCompose,
   onNavigate,
   onClose,
@@ -82,6 +84,7 @@ export function MailSidebar({
   mailboxes: Mailbox[];
   current: string;
   view: string;
+  unreadOnly?: boolean;
   onCompose: () => void;
   onNavigate?: () => void;
   onClose?: () => void;
@@ -99,7 +102,7 @@ export function MailSidebar({
   const multi = mailboxes.length > 1;
 
   const item = (mailbox: string, v: string, label: string, Icon: typeof Inbox, opts: { count?: number; strong?: boolean } = {}) => {
-    const active = current === mailbox && view === v;
+    const active = current === mailbox && view === v && !unreadOnly;
     const strong = opts.strong && !!opts.count;
     return (
       <NavLink
@@ -168,20 +171,65 @@ export function MailSidebar({
           <span className="hidden h-[18px] w-[18px] place-items-center rounded bg-white/15 font-mono text-[11px] leading-none font-medium md:grid">C</span>
         </button>
       </div>
+
+      {/* Unified Master View: All Businesses & All Unread quick switcher */}
+      {mailboxes.length > 0 && (
+        <div className="px-2.5 pt-1 pb-1.5">
+          <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-surface p-1">
+            <NavLink
+              to="/mail/all/inbox"
+              onClick={onNavigate}
+              className={cn(
+                'flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                current === 'all' && !unreadOnly
+                  ? 'bg-primary-soft font-semibold text-primary-text'
+                  : 'text-muted hover:bg-surface-2 hover:text-fg',
+              )}
+            >
+              <Layers className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">All Businesses</span>
+            </NavLink>
+            <NavLink
+              to="/mail/all/inbox?unread=1"
+              onClick={onNavigate}
+              className={cn(
+                'flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[11.5px] font-medium transition-colors',
+                current === 'all' && unreadOnly
+                  ? 'bg-primary-soft font-semibold text-primary-text'
+                  : 'text-muted hover:bg-surface-2 hover:text-fg',
+              )}
+            >
+              <span className="truncate">All Unread</span>
+              {totalUnread > 0 && (
+                <span className="rounded-full bg-primary/15 px-1.5 py-px text-[10px] font-semibold text-primary-text tabular-nums">
+                  {totalUnread > 99 ? '99+' : totalUnread}
+                </span>
+              )}
+            </NavLink>
+          </div>
+        </div>
+      )}
+
       <nav className="scroll-thin flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2 pt-1 pb-2">
         {multi ? (
           <>
-            <Group title="All inboxes" icon={<Layers />} tone="primary" open={!collapsed.all} onToggle={() => toggle('all')} unread={totalUnread}>
+            <Group title="All Businesses" icon={<Layers />} tone="primary" open={!collapsed.all} onToggle={() => toggle('all')} unread={totalUnread}>
               {item('all', 'inbox', 'Unified inbox', Inbox, { count: totalUnread, strong: true })}
               {FOLDERS.slice(1).map((f) => item('all', f.view, f.label, f.Icon, { count: f.view === 'drafts' ? totalDrafts : undefined }))}
             </Group>
             {mailboxes.map((m) => {
               const key = String(m.id);
+              const brand = resolveBrandIdentity(m);
               return (
                 <Group
                   key={m.id}
-                  title={m.address}
-                  icon={m.kind === 'shared' ? <UsersRound /> : <AtSign />}
+                  title={m.brandLabel?.trim() ? `${brand.label} · ${m.address}` : m.address}
+                  icon={
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: brand.color }}
+                    />
+                  }
                   open={!collapsed[key]}
                   onToggle={() => toggle(key)}
                   unread={m.unread.inbox}
@@ -193,15 +241,19 @@ export function MailSidebar({
             })}
           </>
         ) : (
-          mailboxes.map((m) => (
-            <div key={m.id} className="flex shrink-0 flex-col gap-px">
-              <div className="mt-1 flex h-7 shrink-0 items-center gap-1.5 truncate px-2 text-[11.5px] font-medium text-faint">
-                <span className="truncate">{m.address}</span>
-                {m.kind === 'shared' && <UsersRound className="h-3 w-3 shrink-0" aria-label="Shared inbox" />}
+          mailboxes.map((m) => {
+            const brand = resolveBrandIdentity(m);
+            return (
+              <div key={m.id} className="flex shrink-0 flex-col gap-px">
+                <div className="mt-1 flex h-7 shrink-0 items-center gap-1.5 truncate px-2 text-[11.5px] font-medium text-faint">
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: brand.color }} />
+                  <span className="truncate">{m.brandLabel?.trim() ? `${brand.label} · ${m.address}` : m.address}</span>
+                  {m.kind === 'shared' && <UsersRound className="h-3 w-3 shrink-0" aria-label="Shared inbox" />}
+                </div>
+                {folders(m, 'all')}
               </div>
-              {folders(m, 'all')}
-            </div>
-          ))
+            );
+          })
         )}
         {mailboxes.length === 0 && <div className="px-3 text-[13px] text-muted">You don't have access to any inbox yet. Ask an admin to add you to one.</div>}
       </nav>

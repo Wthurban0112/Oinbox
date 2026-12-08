@@ -31,6 +31,7 @@ import {
 import { api, del, errorText, post, put } from '../../lib/api';
 import { bytes } from '../../lib/format';
 import { useSession } from '../../lib/session';
+import { BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 import { cleanSignature } from '../../lib/sanitize';
 import { cn } from '../../lib/utils';
 import type { Address, Mailbox } from '../../lib/types';
@@ -387,16 +388,23 @@ export function Composer({
       Cc Bcc
     </button>
   );
-  const fromRow = (!inline || fromOptions.length > 1) && (
-    <div className="flex h-10 shrink-0 items-center gap-2.5 border-b border-border px-4 text-[13px]">
-      <span className="w-11 shrink-0 text-faint">From</span>
-      <select value={state.from} onChange={(e) => changeFrom(e.target.value)} aria-label="From" className="select-chevron h-full min-w-0 flex-1 bg-transparent pr-6 outline-none [background-position:right_0_center]">
-        {fromOptions.map((o) => (
-          <option key={o.address} value={o.address}>
-            {o.label}
-          </option>
-        ))}
-      </select>
+  const activeMailbox = sendable.find((m) => m.id === state.mailboxId) ?? mailboxes.find((m) => m.id === state.mailboxId) ?? sendable[0];
+  const activeBrand = activeMailbox ? resolveBrandIdentity(activeMailbox) : null;
+  const fromRow = (
+    <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border px-4 text-[13px]">
+      <span className="shrink-0 text-faint">Sending as</span>
+      {activeBrand && <BrandBadge label={activeBrand.label} color={activeBrand.color} size="xs" />}
+      {!inline || fromOptions.length > 1 ? (
+        <select value={state.from} onChange={(e) => changeFrom(e.target.value)} aria-label="From" className="select-chevron h-full min-w-0 flex-1 bg-transparent pr-6 outline-none [background-position:right_0_center]">
+          {fromOptions.map((o) => (
+            <option key={o.address} value={o.address}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className="min-w-0 flex-1 truncate text-xs text-muted">{state.from}</span>
+      )}
     </div>
   );
   const attachmentList = state.attachments.length > 0 && (

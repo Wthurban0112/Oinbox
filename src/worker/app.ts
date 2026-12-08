@@ -25,6 +25,8 @@ import { publicRoutes } from './routes/public';
 import { bookingRoutes } from '../booking/worker/routes';
 import { esignRoutes } from '../esign/worker/routes';
 import { activityRoutes } from '../activity/routes';
+import { crmRoutes } from '../crm/routes';
+import { knowledgeRoutes } from '../knowledge/routes';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -112,3 +114,5 @@ app.route('/', ai);
 app.route('/', bookingRoutes);
 app.route('/', esignRoutes);
 app.route('/', activityRoutes);
+app.route('/', crmRoutes);
+app.route('/', knowledgeRoutes);

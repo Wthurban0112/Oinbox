@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router';
 import { zipSync } from 'fflate';
-import { CalendarClock, Download, FileUp, Funnel, PenLine, Plus, Sparkles, Tag, Trash, Forward } from 'lucide-react';
+import { CalendarClock, Download, FileUp, Funnel, Palette, PenLine, Plus, Sparkles, Tag, Trash, Forward } from 'lucide-react';
 import { del, get, patch, post, put, api, errorText } from '../../lib/api';
 import { useAction, useInvalidate } from '../../lib/hooks';
 import { cleanSignature } from '../../lib/sanitize';
@@ -14,6 +14,8 @@ import { Checkbox, Field, Input, Select, Switch, Textarea } from '../../componen
 import { Alert, Card, CardHeader, EmptyState, PageHeader, PageSpinner } from '../../components/ui/misc';
 import { Dialog } from '../../components/ui/overlay';
 import { labelChip, labelDot } from '../mail/labels';
+import { BRAND_COLOR_PRESETS, BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
+import { KnowledgeBaseSettings } from '../../../knowledge/web/KnowledgeBaseSettings';
 
 interface BoxSettings {
   signature: string;
@@ -22,6 +24,8 @@ interface BoxSettings {
   aiAutoDraftEnabled: boolean;
   proactiveFollowupEnabled?: boolean;
   customAiPrompt: string;
+  brandLabel?: string | null;
+  brandColor?: string;
   displayName: string;
   destinations: { address: string; verified: boolean }[];
 }
@@ -34,12 +38,13 @@ interface Filter {
   enabled: boolean;
 }
 
-export type MailSection = 'signature' | 'auto-reply' | 'ai-assistant' | 'forwarding' | 'labels' | 'filters' | 'import-export';
+export type MailSection = 'signature' | 'auto-reply' | 'ai-assistant' | 'knowledge-base' | 'forwarding' | 'labels' | 'filters' | 'import-export';
 
 export const MAIL_SECTIONS: { id: MailSection; label: string; description: string }[] = [
-  { id: 'signature', label: 'Signature', description: 'Your sender name and the signature added to new messages and replies.' },
+  { id: 'signature', label: 'Signature & Identity', description: 'Business badge label, color pill, sender name, and email signature for this mailbox.' },
   { id: 'auto-reply', label: 'Auto-reply', description: "Answer incoming mail automatically, for example while you're away. Each sender gets it at most once every 4 days; mailing lists never do." },
   { id: 'ai-assistant', label: 'AI Assistant', description: 'Control Workers AI auto-drafting and custom tone or business instructions for this mailbox.' },
+  { id: 'knowledge-base', label: 'Knowledge Base', description: 'Approved FAQs, pricing, and policies injected into AI auto-drafts and the AI side panel for this business.' },
   { id: 'forwarding', label: 'Forwarding', description: 'Keep a copy here and forward every message to another address. Forwarding goes through Cloudflare, not your sending quota.' },
   { id: 'labels', label: 'Labels', description: 'Organize conversations. Filters can apply labels automatically.' },
   { id: 'filters', label: 'Filters', description: 'Rules applied to new mail as it arrives, in order.' },
@@ -75,6 +80,7 @@ export function MailboxSettings({ section }: { section: MailSection }) {
       {section === 'signature' && <Signature box={box} key={box.id} />}
       {section === 'auto-reply' && <AutoReply box={box} key={box.id} />}
       {section === 'ai-assistant' && <AiAssistant box={box} key={box.id} />}
+      {section === 'knowledge-base' && <KnowledgeBaseSettings box={box} key={box.id} />}
       {section === 'forwarding' && <Forwarding box={box} key={box.id} />}
       {section === 'labels' && <Labels box={box} key={box.id} />}
       {section === 'filters' && <Filters box={box} key={box.id} />}
@@ -104,29 +110,107 @@ function useBoxSettings(box: Mailbox, watchPending = false) {
 function Signature({ box }: { box: Mailbox }) {
   const { s, setS, save, busy } = useBoxSettings(box);
   if (!s) return <PageSpinner />;
+  const preview = resolveBrandIdentity({
+    brandLabel: s.brandLabel,
+    brandColor: s.brandColor,
+    address: box.address,
+  });
   return (
-    <Card>
-      <CardHeader icon={<PenLine className="h-5 w-5" />} title="Name and signature" description={box.canSend ? undefined : 'You can read this inbox but not send from it.'} />
-      <div className="space-y-4 p-5">
-        <Field label="Sender name">
-          <Input value={s.displayName} onChange={(e) => setS({ ...s, displayName: e.target.value })} disabled={!box.canSend} />
-        </Field>
-        <Field label="Signature" hint="Plain text or HTML, such as a signature from a generator. Tables, images, links and styles are kept; scripts and positioning are removed.">
-          <Textarea value={s.signature} onChange={(e) => setS({ ...s, signature: e.target.value })} rows={4} className="font-mono text-[13px]" disabled={!box.canSend} />
-        </Field>
-        {s.signature && (
-          <div>
-            <div className="mb-1.5 text-[12.5px] font-medium">Preview</div>
-            <div className="rounded-lg border border-border bg-surface-2 p-3 text-[13px]" dangerouslySetInnerHTML={{ __html: cleanSignature(s.signature) }} />
+    <div className="space-y-6">
+      <Card>
+        <CardHeader
+          icon={<Palette className="h-5 w-5" />}
+          title="Business Identity & Badge"
+          description="Displayed on inbox threads, the email composer, and the Activity Center so you never mix up business identities."
+          action={<BrandBadge label={preview.label} color={preview.color} size="sm" />}
+        />
+        <div className="space-y-4 p-5">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Business Label" hint={`Leave empty to default to "${box.address.split('@')[1] ?? box.address}".`}>
+              <Input
+                value={s.brandLabel ?? ''}
+                maxLength={40}
+                onChange={(e) => setS({ ...s, brandLabel: e.target.value })}
+                placeholder="e.g. Acme Corp"
+                disabled={!box.canSend}
+              />
+            </Field>
+            <Field label="Badge Color" hint="Choose a preset swatch or any custom hex color.">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {BRAND_COLOR_PRESETS.map((preset) => {
+                  const selected = (s.brandColor || '#3b82f6').toLowerCase() === preset.hex;
+                  return (
+                    <button
+                      key={preset.hex}
+                      type="button"
+                      disabled={!box.canSend}
+                      onClick={() => setS({ ...s, brandColor: preset.hex })}
+                      aria-label={`Set badge color to ${preset.name}`}
+                      title={preset.name}
+                      className={cn(
+                        'h-6 w-6 rounded-full border-2 transition-transform hover:scale-110 disabled:opacity-50',
+                        selected ? 'border-fg ring-2 ring-[var(--ring)]' : 'border-transparent',
+                      )}
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                  );
+                })}
+                <label className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 py-1 text-xs text-muted">
+                  <input
+                    type="color"
+                    value={preview.color}
+                    disabled={!box.canSend}
+                    onChange={(e) => setS({ ...s, brandColor: e.target.value })}
+                    aria-label="Custom badge color"
+                    className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span className="font-mono text-[11px]">{preview.color}</span>
+                </label>
+              </div>
+            </Field>
           </div>
-        )}
-        <div className="flex justify-end">
-          <Button variant="primary" disabled={!box.canSend} loading={busy === 'sig'} onClick={() => save('sig', { displayName: s.displayName, signature: cleanSignature(s.signature) }, 'Saved')}>
-            Save
-          </Button>
+          <div className="flex justify-end">
+            <Button
+              variant="primary"
+              disabled={!box.canSend}
+              loading={busy === 'brand'}
+              onClick={() =>
+                save(
+                  'brand',
+                  { brandLabel: (s.brandLabel ?? '').trim() || null, brandColor: preview.color },
+                  'Business identity saved',
+                )
+              }
+            >
+              Save identity
+            </Button>
+          </div>
         </div>
-      </div>
-    </Card>
+      </Card>
+
+      <Card>
+        <CardHeader icon={<PenLine className="h-5 w-5" />} title="Name and signature" description={box.canSend ? undefined : 'You can read this inbox but not send from it.'} />
+        <div className="space-y-4 p-5">
+          <Field label="Sender name">
+            <Input value={s.displayName} onChange={(e) => setS({ ...s, displayName: e.target.value })} disabled={!box.canSend} />
+          </Field>
+          <Field label="Signature" hint="Plain text or HTML, such as a signature from a generator. Tables, images, links and styles are kept; scripts and positioning are removed.">
+            <Textarea value={s.signature} onChange={(e) => setS({ ...s, signature: e.target.value })} rows={4} className="font-mono text-[13px]" disabled={!box.canSend} />
+          </Field>
+          {s.signature && (
+            <div>
+              <div className="mb-1.5 text-[12.5px] font-medium">Preview</div>
+              <div className="rounded-lg border border-border bg-surface-2 p-3 text-[13px]" dangerouslySetInnerHTML={{ __html: cleanSignature(s.signature) }} />
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button variant="primary" disabled={!box.canSend} loading={busy === 'sig'} onClick={() => save('sig', { displayName: s.displayName, signature: cleanSignature(s.signature) }, 'Saved')}>
+              Save
+            </Button>
+          </div>
+        </div>
+      </Card>
+    </div>
   );
 }
 

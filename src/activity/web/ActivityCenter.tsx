@@ -37,6 +37,7 @@ import type {
   ActivityUnreadResponse,
   RunFollowupsResult,
 } from '../types';
+import { BrandBadge, resolveBrandIdentity } from '../../crm/web/BrandBadge';
 
 const POLL_INTERVAL_MS = 20_000;
 const POPUP_AUTO_DISMISS_MS = 8_500;
@@ -424,6 +425,13 @@ export function ActivityCenter() {
                   {items.map((item) => {
                     const { Icon, bg } = eventVisual(item.eventType);
                     const createdMs = Date.parse(item.createdAt) || Date.now();
+                    const brand = item.mailboxId
+                      ? resolveBrandIdentity({
+                          brandLabel: item.brandLabel,
+                          brandColor: item.brandColor,
+                          address: item.mailboxAddress,
+                        })
+                      : null;
                     return (
                       <button
                         key={item.id}
@@ -445,7 +453,8 @@ export function ActivityCenter() {
                             {!item.isRead && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />}
                           </div>
                           {item.description && <p className="line-clamp-2 text-xs text-muted">{item.description}</p>}
-                          <div className="flex items-center gap-2 pt-0.5 text-[11px] text-faint">
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-faint">
+                            {brand && <BrandBadge label={brand.label} color={brand.color} size="xs" />}
                             <span>{timeAgo(createdMs)}</span>
                             {item.actionUrl && (
                               <span className="inline-flex items-center gap-0.5 text-primary-text">
@@ -472,6 +481,13 @@ export function ActivityCenter() {
         >
           {popups.map((item) => {
             const { Icon, bg } = eventVisual(item.eventType);
+            const brand = item.mailboxId
+              ? resolveBrandIdentity({
+                  brandLabel: item.brandLabel,
+                  brandColor: item.brandColor,
+                  address: item.mailboxAddress,
+                })
+              : null;
             return (
               <div
                 key={item.id}
@@ -481,7 +497,10 @@ export function ActivityCenter() {
                   <Icon className="h-4 w-4" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-semibold leading-snug text-fg">{item.title}</div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {brand && <BrandBadge label={brand.label} color={brand.color} size="xs" />}
+                    <span className="text-[13px] font-semibold leading-snug text-fg">{item.title}</span>
+                  </div>
                   {item.description && <p className="mt-0.5 line-clamp-2 text-xs text-muted">{item.description}</p>}
                   <div className="mt-2 flex items-center gap-2">
                     {item.actionUrl && (

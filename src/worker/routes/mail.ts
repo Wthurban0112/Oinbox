@@ -51,9 +51,20 @@ mail.get('/mailboxes', async (c) => {
   if (!access.length) return c.json([]);
   const ids = access.map((a) => a.mailboxId);
   const [boxes, addresses, labels, unread] = await Promise.all([
-    all<{ id: number; address: string; display_name: string; kind: string; signature: string; ai_auto_draft_enabled: number; proactive_followup_enabled: number; state: number }>(
+    all<{
+      id: number;
+      address: string;
+      display_name: string;
+      kind: string;
+      signature: string;
+      ai_auto_draft_enabled: number;
+      proactive_followup_enabled: number;
+      brand_label: string | null;
+      brand_color: string | null;
+      state: number;
+    }>(
       c.env.DB,
-      `SELECT id, address, display_name, kind, signature, ai_auto_draft_enabled, proactive_followup_enabled, state FROM mailboxes WHERE id IN (${placeholders(ids.length)}) ORDER BY address`,
+      `SELECT id, address, display_name, kind, signature, ai_auto_draft_enabled, proactive_followup_enabled, brand_label, brand_color, state FROM mailboxes WHERE id IN (${placeholders(ids.length)}) ORDER BY address`,
       ...ids,
     ),
     all<{ id: number; address: string; mailbox_id: number; is_primary: number; display_name: string | null }>(
@@ -78,6 +89,8 @@ mail.get('/mailboxes', async (c) => {
       signature: b.signature,
       aiAutoDraftEnabled: !!b.ai_auto_draft_enabled,
       proactiveFollowupEnabled: !!b.proactive_followup_enabled,
+      brandLabel: b.brand_label ?? '',
+      brandColor: b.brand_color || '#3b82f6',
       state: b.state,
       addresses: addresses.filter((a) => a.mailbox_id === b.id).map((a) => ({ id: a.id, address: a.address, isPrimary: !!a.is_primary, displayName: a.display_name })),
       labels: labels.filter((l) => l.mailbox_id === b.id).map((l) => ({ id: l.id, name: l.name, color: l.color })),
@@ -111,7 +124,8 @@ mail.get('/threads', async (c) => {
   const view = (c.req.query('view') ?? 'inbox') as Folder | 'label' | 'scheduled' | 'assigned';
   if (![...FOLDERS, 'label', 'scheduled', 'assigned'].includes(view)) throw badRequest('Unknown view.');
   const labelId = c.req.query('label') ? Number(c.req.query('label')) : undefined;
-  return c.json(await listThreads(c.env.DB, { mailboxIds, view, labelId, userId: currentUser(c).id, cursor: c.req.query('cursor') }));
+  const unreadOnly = c.req.query('unread') === '1';
+  return c.json(await listThreads(c.env.DB, { mailboxIds, view, labelId, unreadOnly, userId: currentUser(c).id, cursor: c.req.query('cursor') }));
 });
 
 // How many conversations a whole view holds, for "Select all 1,240 conversations".
@@ -120,7 +134,8 @@ mail.get('/threads/count', async (c) => {
   const view = (c.req.query('view') ?? 'inbox') as ListParams['view'];
   if (![...FOLDERS, 'label', 'assigned'].includes(view)) throw badRequest('Unknown view.');
   const labelId = c.req.query('label') ? Number(c.req.query('label')) : undefined;
-  return c.json(await countView(c.env.DB, { mailboxIds, view, labelId, userId: currentUser(c).id }));
+  const unreadOnly = c.req.query('unread') === '1';
+  return c.json(await countView(c.env.DB, { mailboxIds, view, labelId, unreadOnly, userId: currentUser(c).id }));
 });
 
 mail.get('/threads/:id', async (c) => {

@@ -10,6 +10,7 @@ import { MailSidebar } from './MailSidebar';
 import { ThreadList } from './ThreadList';
 import { ThreadView } from './ThreadView';
 import { AiPanel } from './AiPanel';
+import { CrmContactPanel } from '../../../crm/web/CrmContactPanel';
 import { useMailboxes, useMailSync, useThreadActions, useThreads, useViewAction, useViewCount, type Action, type ActionOpts, type BulkProgress } from './data';
 import { useToast } from '../../components/ui/overlay';
 import { Button } from '../../components/ui/button';
@@ -56,9 +57,10 @@ function MailApp() {
   const view = params.view ?? 'inbox';
   const threadId = params.threadId ? Number(params.threadId) : null;
   const query = search.get('q') ?? '';
+  const unreadOnly = search.get('unread') === '1';
   const { data: mailboxes, isLoading } = useMailboxes();
   useMailSync(mailboxes);
-  const threads = useThreads(mailboxParam, view, query);
+  const threads = useThreads(mailboxParam, view, query, unreadOnly);
   const list = useMemo(() => threads.data?.pages.flatMap((p) => p.threads) ?? [], [threads.data]);
   const act = useThreadActions();
   const viewAction = useViewAction();
@@ -72,14 +74,28 @@ function MailApp() {
   }, []);
   const pageAllSelected = list.length > 0 && list.every((t) => selected.has(t.id));
   const wholeViewPossible = !!threads.hasNextPage && view !== 'search' && view !== 'scheduled';
-  const { data: matchCount } = useViewCount(mailboxParam, view, wholeViewPossible && (pageAllSelected || allMatching));
+  const { data: matchCount } = useViewCount(mailboxParam, view, wholeViewPossible && (pageAllSelected || allMatching), unreadOnly);
   const [focusIndex, setFocusIndex] = useState(0);
   const [drawer, setDrawer] = useState(false);
   const [aiOpen, setAiOpenState] = useState<boolean>(() => storageGet('oi.aiPanelOpen', false));
+  const [crmOpen, setCrmOpenState] = useState<boolean>(() => storageGet('oi.crmPanelOpen', true));
   const setAiOpen = useCallback((next: boolean | ((v: boolean) => boolean)) => {
     setAiOpenState((prev) => {
       const value = typeof next === 'function' ? next(prev) : next;
       storageSet('oi.aiPanelOpen', value);
+      if (value && typeof window !== 'undefined' && window.innerWidth < 1536) {
+        setCrmOpenState(false);
+      }
+      return value;
+    });
+  }, []);
+  const setCrmOpen = useCallback((next: boolean | ((v: boolean) => boolean)) => {
+    setCrmOpenState((prev) => {
+      const value = typeof next === 'function' ? next(prev) : next;
+      storageSet('oi.crmPanelOpen', value);
+      if (value && typeof window !== 'undefined' && window.innerWidth < 1536) {
+        setAiOpenState(false);
+      }
       return value;
     });
   }, []);
@@ -92,7 +108,7 @@ function MailApp() {
   useEffect(() => {
     setSelected(new Set());
     setFocusIndex(0);
-  }, [mailboxParam, view, query, setSelected]);
+  }, [mailboxParam, view, query, unreadOnly, setSelected]);
 
   // Runs an action on the selection. With `whole`, on every conversation in the view, one server
   // batch at a time with progress shown above the list.
@@ -121,7 +137,7 @@ function MailApp() {
   );
 
   const base = `/mail/${mailboxParam}/${view}`;
-  const suffix = view === 'search' ? `?q=${encodeURIComponent(query)}` : '';
+  const suffix = view === 'search' ? `?q=${encodeURIComponent(query)}` : unreadOnly ? '?unread=1' : '';
   const openThread = useCallback(
     (t: ThreadSummary) => {
       // A new message that was never sent opens in the composer.
@@ -419,13 +435,15 @@ function MailApp() {
           drawer ? 'translate-x-0' : '-translate-x-full',
         )}
       >
-        <MailSidebar mailboxes={mailboxes} current={mailboxParam} view={view} onCompose={() => { setDrawer(false); openCompose(); }} onNavigate={() => setDrawer(false)} onClose={() => setDrawer(false)} />
+        <MailSidebar mailboxes={mailboxes} current={mailboxParam} view={view} unreadOnly={unreadOnly} onCompose={() => { setDrawer(false); openCompose(); }} onNavigate={() => setDrawer(false)} onClose={() => setDrawer(false)} />
       </aside>
       <section className={cn('relative min-h-0 w-full flex-col border-border md:flex md:w-[380px] md:shrink-0 md:border-r lg:w-[400px]', threadId ? 'hidden' : 'flex')}>
         <ThreadList
           mailbox={mailboxParam}
           view={view}
           query={query}
+          unreadOnly={unreadOnly}
+          onToggleUnread={() => navigate(`/mail/${mailboxParam}/${view}${unreadOnly ? '' : '?unread=1'}`)}
           mailboxes={mailboxes}
           activeId={threadId}
           focusIndex={focusIndex}
@@ -459,6 +477,8 @@ function MailApp() {
             nav={nav}
             aiOpen={aiOpen}
             onToggleAi={() => setAiOpen((v) => !v)}
+            crmOpen={crmOpen}
+            onToggleCrm={() => setCrmOpen((v) => !v)}
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center pb-10 text-center">
@@ -477,6 +497,24 @@ function MailApp() {
           </div>
         )}
       </section>
+
+      {/* Collapsible Auto-Enriched CRM Contact Sidebar (docked on xl+ when a thread is open, slide-over on smaller viewports) */}
+      {threadId && crmOpen && (
+        <>
+          <div className="fixed inset-0 z-30 bg-scrim xl:hidden animate-fade-in" onClick={() => setCrmOpen(false)} />
+          <aside className="fixed inset-y-0 right-0 z-40 w-[min(340px,100vw)] border-l border-border bg-surface shadow-pop xl:static xl:z-auto xl:w-[320px] xl:shrink-0 xl:shadow-none">
+            <CrmContactPanel
+              threadId={threadId}
+              mailboxes={mailboxes}
+              onClose={() => setCrmOpen(false)}
+              onSelectThread={(tid, mid) => {
+                const targetBox = mailboxParam === 'all' ? 'all' : String(mid);
+                navigate(`/mail/${targetBox}/allmail/${tid}`);
+              }}
+            />
+          </aside>
+        </>
+      )}
 
       {/* Collapsible AI Assistant side panel (docked on xl+, slide-over drawer on smaller viewports) */}
       {aiOpen && (

@@ -82,6 +82,12 @@ export const updateMailboxSchema = z.object({
   aiAutoDraftEnabled: z.boolean().optional(),
   proactiveFollowupEnabled: z.boolean().optional(),
   customAiPrompt: z.string().max(8000).optional(),
+  brandLabel: z.string().trim().max(40).nullable().optional(),
+  brandColor: z
+    .string()
+    .trim()
+    .regex(/^#[0-9a-fA-F]{6}$/, 'Use a 6-digit hex color like #3b82f6.')
+    .optional(),
 });
 
 export const aliasSchema = z.object({ localPart: z.string().trim().min(1).max(64), domainId: id });
