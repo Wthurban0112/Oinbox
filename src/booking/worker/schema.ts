@@ -1,6 +1,7 @@
 // Self-initializing D1 schema for the booking module.
-// Mirrors src/worker/db/migrations/0012_scheduling.sql using CREATE TABLE IF NOT EXISTS so
-// live D1 databases work immediately on auto-deploy without manual CLI migration steps.
+// Mirrors src/worker/db/migrations/0012_scheduling.sql and 0015_booking_attachments_esign.sql
+// using CREATE TABLE IF NOT EXISTS + PRAGMA table_info column checks so live D1 databases work
+// immediately on auto-deploy without manual CLI migration steps.
 
 export async function ensureBookingTables(db: D1Database): Promise<void> {
   await db.batch([
@@ -16,6 +17,8 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         location_type TEXT NOT NULL DEFAULT 'custom_link' CHECK (location_type IN ('custom_link', 'phone', 'in_person')),
         location_value TEXT NOT NULL DEFAULT '',
         is_active INTEGER NOT NULL DEFAULT 1,
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        linked_signature_template_id TEXT,
         created_at INTEGER NOT NULL,
         UNIQUE (user_id, slug)
       )`,
@@ -48,9 +51,35 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         created_at INTEGER NOT NULL
       )`,
     ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS booking_file_chunks (
+        file_key TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        data_b64 TEXT NOT NULL,
+        PRIMARY KEY (file_key, chunk_index)
+      )`,
+    ),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_booking_event_types_user ON booking_event_types(user_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_booking_availability_user ON booking_availability(user_id, day_of_week)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_bookings_user_time ON bookings(user_id, start_time_utc, end_time_utc, status)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_bookings_event_type ON bookings(event_type_id, start_time_utc)'),
   ]);
+
+  // Backwards-compatible column safeguard for existing live D1 databases created before migration 0015.
+  const { results } = await db.prepare('PRAGMA table_info(booking_event_types)').all<{ name: string }>();
+  if (results?.length) {
+    const cols = new Set(results.map((c) => c.name));
+    if (!cols.has('attachments_json')) {
+      await db
+        .prepare("ALTER TABLE booking_event_types ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+        .run()
+        .catch(() => undefined);
+    }
+    if (!cols.has('linked_signature_template_id')) {
+      await db
+        .prepare('ALTER TABLE booking_event_types ADD COLUMN linked_signature_template_id TEXT')
+        .run()
+        .catch(() => undefined);
+    }
+  }
 }

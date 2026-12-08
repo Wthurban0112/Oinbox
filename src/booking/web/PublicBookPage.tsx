@@ -239,6 +239,23 @@ export default function PublicBookPage() {
               </div>
             </div>
 
+            {confirmed.signatureRequest && (
+              <div className="mt-4 rounded-xl border border-primary/30 bg-primary-soft/60 p-4">
+                <div className="text-xs font-semibold tracking-wide text-primary-text uppercase">Document to Review &amp; Sign</div>
+                <p className="mt-1 text-sm text-fg">
+                  Please review and sign <strong>{confirmed.signatureRequest.templateTitle}</strong> ahead of our meeting.
+                </p>
+                <div className="mt-3">
+                  <Link
+                    to={confirmed.signatureRequest.signingPath}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-medium text-white shadow-card hover:opacity-90"
+                  >
+                    Review &amp; Sign Document
+                  </Link>
+                </div>
+              </div>
+            )}
+
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
               <a
                 href={confirmed.icsDownloadUrl}

@@ -348,6 +348,149 @@ describe('Phase 1: Cal.com-style Scheduling & Booking (src/booking/*)', () => {
     });
     expect(plainEv.description).toBe('First line.\nSecond line.');
   });
+
+  it('bundles static R2 attachments, auto-generates linked E-Signature links in confirmation email & .ics, enforces multi-tenant isolation, and cleans up R2 objects on delete', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [mailbox] = await admin.get('/api/mailboxes');
+
+    await ensureBookingTables(env.DB);
+    await ensureEsignTables(env.DB);
+
+    await admin.put('/api/booking/availability', {
+      timezone: 'UTC',
+      days: [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
+        dayOfWeek,
+        startTime: '09:00',
+        endTime: '17:00',
+        isEnabled: true,
+      })),
+    });
+
+    // Create a saved E-Signature template for Admin
+    const tpl = await admin.post('/api/esign/templates', {
+      mailboxId: mailbox.id,
+      title: 'Client Intake NDA',
+      mode: 'starter_nda',
+    });
+
+    // Create a Booking Event Type linked to that E-Signature template
+    const ev = await admin.post('/api/booking/event-types', {
+      mailboxId: mailbox.id,
+      title: 'Discovery & Onboarding',
+      slug: 'discovery-onboarding',
+      description: '<p>Let us kick off your project!</p>',
+      durationMinutes: 30,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/onboarding',
+      linkedSignatureTemplateId: String(tpl.id),
+    });
+    expect(ev.linkedSignatureTemplateId).toBe(String(tpl.id));
+    expect(ev.linkedSignatureTemplateTitle).toBe('Client Intake NDA');
+    expect(ev.attachments).toEqual([]);
+
+    // Upload 2 static attachments (PDF + PNG) via JSON base64 endpoint
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.addPage([400, 300]);
+    const pdfBytes = await pdfDoc.save();
+    const pdfB64 = Buffer.from(pdfBytes).toString('base64');
+    const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    const afterPdf = await admin.post(`/api/booking/event-types/${ev.id}/attachments`, {
+      filename: 'Prep_Guide.pdf',
+      contentType: 'application/pdf',
+      dataBase64: pdfB64,
+    });
+    expect(afterPdf.attachments).toHaveLength(1);
+    const pdfAtt = afterPdf.attachments[0];
+    expect(pdfAtt.file_name).toBe('Prep_Guide.pdf');
+    expect(pdfAtt.r2_key.startsWith('r2:')).toBe(true);
+    expect(await env.DOCS_BUCKET!.head(pdfAtt.r2_key.slice(3))).not.toBeNull();
+
+    const afterPng = await admin.post(`/api/booking/event-types/${ev.id}/attachments`, {
+      filename: 'Office_Map.png',
+      contentType: 'image/png',
+      dataBase64: tinyPngB64,
+    });
+    expect(afterPng.attachments).toHaveLength(2);
+    const pngAtt = afterPng.attachments[1];
+    expect(await env.DOCS_BUCKET!.head(pngAtt.r2_key.slice(3))).not.toBeNull();
+
+    // Multi-tenant isolation: Bob cannot upload/delete on Admin's event type or link Admin's template
+    await admin.post('/api/admin/users', {
+      email: 'bob@example.com',
+      name: 'Bob Member',
+      role: 'member',
+      password: 'bob temporary password',
+    });
+    const bob = new Client();
+    await bob.init();
+    await bob.post('/api/auth/login', { email: 'bob@example.com', password: 'bob temporary password' });
+    await bob.post('/api/account/password', { current: 'bob temporary password', next: 'bob permanent password 123' });
+
+    expect(
+      await bob.status('POST', `/api/booking/event-types/${ev.id}/attachments`, {
+        filename: 'Sneaky.pdf',
+        contentType: 'application/pdf',
+        dataBase64: pdfB64,
+      }),
+    ).toBe(404);
+    expect(await bob.status('DELETE', `/api/booking/event-types/${ev.id}/attachments/${pngAtt.id}`)).toBe(404);
+
+    // Public guest books a slot -> bundles static files + auto-creates E-Signature request
+    const guest = new Client();
+    const targetDay = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const { slots } = await guest.get(`/api/public/book/admin/discovery-onboarding/slots?from=${targetDay}&to=${targetDay}`);
+    expect(slots.length).toBeGreaterThan(0);
+
+    const confirmation = await guest.post('/api/public/book/admin/discovery-onboarding', {
+      startIso: slots[0].startIso,
+      guestName: 'Jamie Prospect',
+      guestEmail: 'jamie@prospect.test',
+      guestTimezone: 'UTC',
+      guestNotes: 'Excited to start',
+    });
+    expect(confirmation.emailSent).toBe(true);
+    expect(confirmation.attachedFilesCount).toBe(2);
+    expect(confirmation.signatureRequest).toBeTruthy();
+    expect(confirmation.signatureRequest.templateTitle).toBe('Client Intake NDA');
+    expect(confirmation.signatureRequest.signingPath).toMatch(/^\/sign\//);
+
+    // Verify guest confirmation email includes invite.ics + both static files + prominent Review & Sign button
+    const guestMail = fakes.state.resend.emails.find(
+      (m) => (m.to as string[]).some((addr) => addr.includes('jamie@prospect.test')),
+    ) as { html?: string; text?: string; attachments?: Array<{ filename: string; content: string }> } | undefined;
+    expect(guestMail).toBeTruthy();
+    const attNames = (guestMail?.attachments ?? []).map((a) => a.filename);
+    expect(attNames).toEqual(['invite.ics', 'Prep_Guide.pdf', 'Office_Map.png']);
+    expect(guestMail?.html).toContain('Review &amp; Sign Document');
+    expect(guestMail?.html).toContain(confirmation.signatureRequest.signingPath);
+    expect(guestMail?.text).toContain(confirmation.signatureRequest.signingPath);
+
+    // Attached invite.ics references the personalized signing URL in DESCRIPTION
+    const icsAtt = (guestMail?.attachments ?? []).find((a) => a.filename === 'invite.ics');
+    expect(icsAtt).toBeTruthy();
+    const icsDecoded = Buffer.from(icsAtt!.content, 'base64').toString('utf8').replace(/\r\n /g, '');
+    expect(icsDecoded).toContain(confirmation.signatureRequest.signingPath);
+
+    // Personalized signing link works immediately and is pre-filled with guest name/email
+    const signingToken = confirmation.signatureRequest.signingPath.replace('/sign/', '');
+    const publicSig = await guest.get(`/api/public/sign/${signingToken}`);
+    expect(publicSig.signerName).toBe('Jamie Prospect');
+    expect(publicSig.signerEmail).toBe('jamie@prospect.test');
+    expect(publicSig.templateTitle).toBe('Client Intake NDA');
+
+    // Storage cleanup 1: removing one attachment deletes its R2 object immediately
+    const afterRemove = await admin.del(`/api/booking/event-types/${ev.id}/attachments/${pngAtt.id}`);
+    expect(afterRemove.attachments).toHaveLength(1);
+    expect(await env.DOCS_BUCKET!.head(pngAtt.r2_key.slice(3))).toBeNull();
+    expect(await env.DOCS_BUCKET!.head(pdfAtt.r2_key.slice(3))).not.toBeNull();
+
+    // Storage cleanup 2: deleting the Event Type deletes remaining R2 objects immediately
+    await admin.del(`/api/booking/event-types/${ev.id}`);
+    expect(await env.DOCS_BUCKET!.head(pdfAtt.r2_key.slice(3))).toBeNull();
+  });
 });
 
 describe('Phase 2: DocuSeal-style Contracts & E-Sign (src/esign/*)', () => {
