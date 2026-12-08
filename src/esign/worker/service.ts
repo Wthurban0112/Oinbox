@@ -565,7 +565,7 @@ async function emailSigningInvitation(
     isCountersign?: boolean;
     priorSignerName?: string;
   },
-): Promise<boolean> {
+): Promise<{ sent: boolean; error?: string }> {
   const subject = params.isCountersign
     ? `Countersignature requested: ${params.title}`
     : `Signature requested: ${params.title}`;
@@ -600,7 +600,7 @@ async function emailSigningInvitation(
     text,
     html,
   });
-  return res.sent;
+  return { sent: res.sent, error: res.error };
 }
 
 export async function createRequest(
@@ -619,7 +619,7 @@ export async function createRequest(
     ipAddress?: string;
     userAgent?: string;
   },
-): Promise<{ request: SignatureRequest; emailSent: boolean }> {
+): Promise<{ request: SignatureRequest; emailSent: boolean; emailError?: string }> {
   const db = env.DB;
   const settings = await loadSettings(db);
   const tpl = await first<TemplateRow>(db, 'SELECT * FROM signature_templates WHERE id = ? AND user_id = ?', input.templateId, user.id);
@@ -690,12 +690,13 @@ export async function createRequest(
   await db.batch(stmts);
 
   let emailSent = false;
+  let emailError: string | undefined;
   if (input.sendEmail) {
     const firstSigner = senderFirst
       ? { name: countersignerName, email: countersignerEmail, token: senderToken }
       : { name: signerName, email: signerEmail, token: recipientToken };
 
-    emailSent = await emailSigningInvitation(env, {
+    const sendRes = await emailSigningInvitation(env, {
       mailboxId: mailbox.id,
       senderName: mailbox.displayName,
       senderEmail: mailbox.address,
@@ -705,6 +706,8 @@ export async function createRequest(
       signUrl: publicSignUrl(settings.appUrl, firstSigner.token),
       note: input.message?.trim() || undefined,
     });
+    emailSent = sendRes.sent;
+    emailError = sendRes.error;
     if (emailSent) {
       auditLog.push({
         event: 'sent',
@@ -715,11 +718,93 @@ export async function createRequest(
         userAgent: (input.userAgent ?? '').slice(0, 300),
         note: `Emailed signing link to ${firstSigner.email}`,
       });
-      await run(db, 'UPDATE signature_requests SET audit_log_json = ? WHERE id = ?', JSON.stringify(auditLog), id);
+    } else {
+      auditLog.push({
+        event: 'email_failed',
+        timestampUtc: new Date().toISOString(),
+        actorName: mailbox.displayName,
+        actorEmail: mailbox.address,
+        ipAddress: input.ipAddress ?? '',
+        userAgent: (input.userAgent ?? '').slice(0, 300),
+        note: `Email to ${firstSigner.email} failed: ${emailError || 'Sending provider rejected or skipped delivery.'}`,
+      });
     }
+    await run(db, 'UPDATE signature_requests SET audit_log_json = ? WHERE id = ?', JSON.stringify(auditLog), id);
   }
 
-  return { request: await getRequest(env, user, id), emailSent };
+  return { request: await getRequest(env, user, id), emailSent, ...(emailError ? { emailError } : {}) };
+}
+
+export async function resendRequestEmail(
+  env: Env,
+  user: SessionUser,
+  id: number,
+  meta: { ipAddress?: string; userAgent?: string } = {},
+): Promise<{ request: SignatureRequest; emailSent: boolean; emailError?: string; recipientEmail: string }> {
+  const db = env.DB;
+  const settings = await loadSettings(db);
+  const row = await first<JoinedRequestRow>(db, `${JOINED_REQUEST_SQL} WHERE r.id = ? AND r.user_id = ?`, id, user.id);
+  if (!row) throw notFound('Signature request not found.');
+  if (row.status === 'completed' || row.status === 'declined') {
+    throw badRequest(`Cannot resend email for a ${row.status} request.`);
+  }
+
+  const signers = await all<SignerRow>(
+    db,
+    'SELECT * FROM signature_request_signers WHERE request_id = ? ORDER BY signing_order ASC',
+    row.id,
+  );
+  const effectiveSigners = signers.length ? signers : [synthesizeLegacySigner(row)];
+  const activeSigner = effectiveSigners.find((s) => s.status === 'pending' || s.status === 'viewed') ?? effectiveSigners[0];
+  if (!activeSigner || activeSigner.status === 'signed' || activeSigner.status === 'declined') {
+    throw badRequest('There is no pending signer to email for this request.');
+  }
+
+  const priorSigned = effectiveSigners.find((s) => s.status === 'signed');
+  const sendRes = await emailSigningInvitation(env, {
+    mailboxId: row.mailbox_id,
+    senderName: row.sender_name,
+    senderEmail: row.mailbox_address,
+    signerName: activeSigner.signer_name,
+    signerEmail: activeSigner.signer_email,
+    title: row.template_title,
+    signUrl: publicSignUrl(settings.appUrl, activeSigner.signing_token),
+    isCountersign: activeSigner.signing_order > 1,
+    priorSignerName: priorSigned?.signer_name,
+  });
+
+  const auditLog = parseJson<AuditLogEntry[]>(row.audit_log_json, []);
+  if (sendRes.sent) {
+    auditLog.push({
+      event: 'sent',
+      timestampUtc: new Date().toISOString(),
+      actorName: row.sender_name,
+      actorEmail: row.mailbox_address,
+      actorRole: activeSigner.role,
+      ipAddress: meta.ipAddress ?? '',
+      userAgent: (meta.userAgent ?? '').slice(0, 300),
+      note: `Resent signing link to ${activeSigner.signer_email}`,
+    });
+  } else {
+    auditLog.push({
+      event: 'email_failed',
+      timestampUtc: new Date().toISOString(),
+      actorName: row.sender_name,
+      actorEmail: row.mailbox_address,
+      actorRole: activeSigner.role,
+      ipAddress: meta.ipAddress ?? '',
+      userAgent: (meta.userAgent ?? '').slice(0, 300),
+      note: `Resend to ${activeSigner.signer_email} failed: ${sendRes.error || 'Sending provider rejected or skipped delivery.'}`,
+    });
+  }
+  await run(db, 'UPDATE signature_requests SET audit_log_json = ? WHERE id = ?', JSON.stringify(auditLog), row.id);
+
+  return {
+    request: await getRequest(env, user, row.id),
+    emailSent: sendRes.sent,
+    ...(sendRes.error ? { emailError: sendRes.error } : {}),
+    recipientEmail: activeSigner.signer_email,
+  };
 }
 
 // Auto-generates a personalized single-recipient E-Signature request when a guest books a
@@ -1056,6 +1141,29 @@ export async function completePublicSigning(
       userAgent: input.userAgent.slice(0, 300),
       note: `Awaiting countersignature from ${nextSigner.signer_name} <${nextSigner.signer_email}>`,
     });
+    if (emailedNext.sent) {
+      auditLog.push({
+        event: 'sent',
+        timestampUtc: new Date().toISOString(),
+        actorName: req.sender_name,
+        actorEmail: req.mailbox_address,
+        actorRole: nextSigner.role,
+        ipAddress: input.ipAddress,
+        userAgent: input.userAgent.slice(0, 300),
+        note: `Emailed countersignature link to ${nextSigner.signer_email}`,
+      });
+    } else {
+      auditLog.push({
+        event: 'email_failed',
+        timestampUtc: new Date().toISOString(),
+        actorName: req.sender_name,
+        actorEmail: req.mailbox_address,
+        actorRole: nextSigner.role,
+        ipAddress: input.ipAddress,
+        userAgent: input.userAgent.slice(0, 300),
+        note: `Countersign email to ${nextSigner.signer_email} failed: ${emailedNext.error || 'Sending provider rejected or skipped delivery.'}`,
+      });
+    }
     await run(
       env.DB,
       "UPDATE signature_requests SET status = 'viewed', audit_log_json = ? WHERE id = ?",
@@ -1069,7 +1177,7 @@ export async function completePublicSigning(
       completedAt: null,
       documentHashSha256: null,
       downloadUrl: `/api/public/sign/${encodeURIComponent(signingToken)}/pdf?download=1`,
-      emailSent: emailedNext,
+      emailSent: emailedNext.sent,
       nextSignerName: nextSigner.signer_name,
       nextSignerEmail: nextSigner.signer_email,
       auditLog,

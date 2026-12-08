@@ -877,4 +877,53 @@ describe('Phase 2: DocuSeal-style Contracts & E-Sign (src/esign/*)', () => {
     const combinedDoc = await PDFDocument.load(sealedBytes);
     expect(combinedDoc.getPageCount()).toBe(origPages + 2 + 1);
   });
+
+  it('surfaces sending provider rejections with email_failed audit logs and supports Resend Email on pending/viewed requests', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+    await ensureEsignTables(env.DB);
+
+    const tpl = await admin.post('/api/esign/templates', {
+      mailboxId: box.id,
+      title: 'Resend Test NDA',
+      mode: 'starter_nda',
+    });
+
+    // No sending provider connected yet -> invite email fails gracefully with explicit emailError & email_failed audit event
+    const created = await admin.post('/api/esign/requests', {
+      templateId: tpl.id,
+      mailboxId: box.id,
+      signerName: 'Riley Partner',
+      signerEmail: 'riley@partner.test',
+      sendEmail: true,
+    });
+    expect(created.emailSent).toBe(false);
+    expect(typeof created.emailError).toBe('string');
+    expect(created.emailError.length).toBeGreaterThan(0);
+    expect(created.request.auditLog.some((e: { event: string }) => e.event === 'email_failed')).toBe(true);
+
+    // Multi-tenant isolation: Bob cannot resend Admin's request
+    await admin.post('/api/admin/users', {
+      email: 'bob@example.com',
+      name: 'Bob Member',
+      role: 'member',
+      password: 'bob temporary password',
+    });
+    const bob = new Client();
+    await bob.init();
+    await bob.post('/api/auth/login', { email: 'bob@example.com', password: 'bob temporary password' });
+    await bob.post('/api/account/password', { current: 'bob temporary password', next: 'bob permanent password 123' });
+    expect(await bob.status('POST', `/api/esign/requests/${created.request.id}/resend`, {})).toBe(404);
+
+    // Connect Resend and click Resend Email -> succeeds and appends a 'sent' audit event
+    await connectResend(admin, domainId);
+    const resent = await admin.post(`/api/esign/requests/${created.request.id}/resend`, {});
+    expect(resent.emailSent).toBe(true);
+    expect(resent.recipientEmail).toBe('riley@partner.test');
+    expect(resent.request.auditLog.at(-1).event).toBe('sent');
+    expect(
+      fakes.state.resend.emails.some((m) => (m.to as string[]).some((addr) => addr.includes('riley@partner.test'))),
+    ).toBe(true);
+  });
 });

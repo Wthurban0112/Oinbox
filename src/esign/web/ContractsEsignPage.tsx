@@ -8,6 +8,7 @@ import {
   FileCheck2,
   FilePlus2,
   Link2,
+  Mail,
   MousePointerClick,
   Paperclip,
   PenTool,
@@ -17,6 +18,7 @@ import {
   Type,
   Upload,
   Users,
+  X,
 } from 'lucide-react';
 import { del, errorText, get, patch, post } from '../../web/lib/api';
 import { useAction, useInvalidate } from '../../web/lib/hooks';
@@ -53,6 +55,17 @@ function signerPillTone(status: string) {
   return 'neutral';
 }
 
+// Returns the latest email failure note if the most recent email attempt on this request failed.
+function latestEmailFailure(r: SignatureRequest): string | null {
+  if (r.status === 'completed' || r.status === 'declined') return null;
+  for (let i = r.auditLog.length - 1; i >= 0; i--) {
+    const ev = r.auditLog[i];
+    if (ev.event === 'sent') return null;
+    if (ev.event === 'email_failed') return ev.note || 'Your sending provider rejected or skipped the invitation email.';
+  }
+  return null;
+}
+
 export default function ContractsEsignPage() {
   const [tab, setTab] = useState<'requests' | 'templates'>('requests');
   const [creatingTemplate, setCreatingTemplate] = useState<'upload' | 'starter_nda' | null>(null);
@@ -61,6 +74,12 @@ export default function ContractsEsignPage() {
   const [deletingTemplate, setDeletingTemplate] = useState<SignatureTemplate | null>(null);
   const [sendingForTemplate, setSendingForTemplate] = useState<SignatureTemplate | 'pick' | null>(null);
   const [inspectingRequest, setInspectingRequest] = useState<SignatureRequest | null>(null);
+  const [resendingId, setResendingId] = useState<number | null>(null);
+  const [deliveryWarning, setDeliveryWarning] = useState<{
+    requestId: number;
+    recipientEmail: string;
+    message: string;
+  } | null>(null);
 
   const toast = useToast();
   const invalidate = useInvalidate();
@@ -88,6 +107,31 @@ export default function ContractsEsignPage() {
 
   const refresh = () => invalidate(['esign', 'templates'], ['esign', 'requests']);
   const absoluteUrl = (u: string) => (u.startsWith('http') ? u : `${window.location.origin}${u}`);
+
+  const handleResendEmail = async (req: SignatureRequest) => {
+    setResendingId(req.id);
+    try {
+      const res = await post<{ request: SignatureRequest; emailSent: boolean; emailError?: string; recipientEmail: string }>(
+        `/esign/requests/${req.id}/resend`,
+      );
+      refresh();
+      if (res.emailSent) {
+        if (deliveryWarning?.requestId === req.id) setDeliveryWarning(null);
+        toast.success(`Signing invite emailed to ${res.recipientEmail}`);
+      } else {
+        setDeliveryWarning({
+          requestId: req.id,
+          recipientEmail: res.recipientEmail,
+          message: res.emailError || 'Your sending provider rejected or could not deliver this email.',
+        });
+        toast.error(`Email to ${res.recipientEmail} was not sent`);
+      }
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setResendingId(null);
+    }
+  };
 
   return (
     <div className="h-full overflow-y-auto bg-bg">
@@ -134,6 +178,29 @@ export default function ContractsEsignPage() {
           </button>
         </div>
 
+        {deliveryWarning && (
+          <Alert tone="warning" title={`Signing email to ${deliveryWarning.recipientEmail} was not delivered`}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1">
+                <p>
+                  Your sending provider rejected or skipped delivery: <strong>{deliveryWarning.message}</strong>
+                </p>
+                <p className="text-xs opacity-90">
+                  The signing link is still active and can be copied manually. Check <strong>Admin → Integrations</strong> / <strong>Domains</strong>, then click <strong>Resend Email</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Dismiss warning"
+                onClick={() => setDeliveryWarning(null)}
+                className="rounded p-1 opacity-70 hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </Alert>
+        )}
+
         {tab === 'requests' ? (
           requestsQ.isLoading ? (
             <PageSpinner />
@@ -166,90 +233,111 @@ export default function ContractsEsignPage() {
             </Card>
           ) : (
             <div className="flex flex-col gap-3">
-              {requests.map((r) => (
-                <Card key={r.id} className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-                  <div className="min-w-64 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold">{r.templateTitle}</span>
-                      <StatusPill tone={statusTone(r.status, r.awaitingCountersign)}>
-                        {r.awaitingCountersign ? 'Awaiting countersign' : r.status}
-                      </StatusPill>
-                      <Badge tone="neutral">DOC-{r.id}</Badge>
-                      {r.signers.length > 1 && (
-                        <Badge tone="primary">
-                          <Users /> Two-party
-                        </Badge>
-                      )}
-                      {r.hasPostSignAttachment && (
-                        <Badge tone="neutral">
-                          <Paperclip />
-                          {r.postSignAttachmentName} ({r.postSignDeliveryMode === 'merge_into_pdf' ? 'merged' : 'attached'})
-                        </Badge>
-                      )}
-                    </div>
+              {requests.map((r) => {
+                const canResend = r.status === 'pending' || r.status === 'viewed';
+                const emailFailure = latestEmailFailure(r);
+                return (
+                  <Card key={r.id} className="space-y-3 px-5 py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="min-w-64 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold">{r.templateTitle}</span>
+                          <StatusPill tone={statusTone(r.status, r.awaitingCountersign)}>
+                            {r.awaitingCountersign ? 'Awaiting countersign' : r.status}
+                          </StatusPill>
+                          <Badge tone="neutral">DOC-{r.id}</Badge>
+                          {r.signers.length > 1 && (
+                            <Badge tone="primary">
+                              <Users /> Two-party
+                            </Badge>
+                          )}
+                          {r.hasPostSignAttachment && (
+                            <Badge tone="neutral">
+                              <Paperclip />
+                              {r.postSignAttachmentName} ({r.postSignDeliveryMode === 'merge_into_pdf' ? 'merged' : 'attached'})
+                            </Badge>
+                          )}
+                        </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {r.signers.map((s) => (
-                        <Badge key={s.id} tone={signerPillTone(s.status)}>
-                          {s.signingOrder}. {s.role === 'sender' ? 'Party A' : 'Party B'}: {s.signerName} ({s.status})
-                        </Badge>
-                      ))}
-                    </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {r.signers.map((s) => (
+                            <Badge key={s.id} tone={signerPillTone(s.status)}>
+                              {s.signingOrder}. {s.role === 'sender' ? 'Party A' : 'Party B'}: {s.signerName} ({s.status})
+                            </Badge>
+                          ))}
+                        </div>
 
-                    <div className="text-xs text-muted">
-                      From {r.senderEmail} · Created {timeAgo(r.createdAt)}
-                      {r.completedAt ? ` · Sealed ${timeAgo(r.completedAt)}` : ''}
-                    </div>
-                    {r.documentHashSha256 && <div className="truncate font-mono text-[11px] text-faint">SHA-256: {r.documentHashSha256}</div>}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {r.signers.map((s) =>
-                      s.signingPath ? (
-                        <Button
-                          key={s.id}
-                          size="xs"
-                          icon={<Copy className="h-3.5 w-3.5" />}
-                          onClick={() => {
-                            void copyText(absoluteUrl(s.signingPath!));
-                            toast.success(`Copied ${s.role === 'sender' ? 'countersigner' : 'recipient'} signing link`);
-                          }}
+                        <div className="text-xs text-muted">
+                          From {r.senderEmail} · Created {timeAgo(r.createdAt)}
+                          {r.completedAt ? ` · Sealed ${timeAgo(r.completedAt)}` : ''}
+                        </div>
+                        {r.documentHashSha256 && <div className="truncate font-mono text-[11px] text-faint">SHA-256: {r.documentHashSha256}</div>}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canResend && (
+                          <Button
+                            size="xs"
+                            icon={<Mail className="h-3.5 w-3.5" />}
+                            loading={resendingId === r.id}
+                            onClick={() => void handleResendEmail(r)}
+                          >
+                            Resend Email
+                          </Button>
+                        )}
+                        {r.signers.map((s) =>
+                          s.signingPath ? (
+                            <Button
+                              key={s.id}
+                              size="xs"
+                              icon={<Copy className="h-3.5 w-3.5" />}
+                              onClick={() => {
+                                void copyText(absoluteUrl(s.signingPath!));
+                                toast.success(`Copied ${s.role === 'sender' ? 'countersigner' : 'recipient'} signing link`);
+                              }}
+                            >
+                              {r.signers.length > 1 ? (s.role === 'sender' ? 'Countersign link' : 'Recipient link') : 'Copy link'}
+                            </Button>
+                          ) : null,
+                        )}
+                        <a
+                          href={r.signers.find((s) => s.status === 'pending' || s.status === 'viewed')?.signingPath ?? r.signingPath}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-xs font-medium text-fg shadow-card hover:border-border-strong"
                         >
-                          {r.signers.length > 1 ? (s.role === 'sender' ? 'Countersign link' : 'Recipient link') : 'Copy link'}
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          Open
+                        </a>
+                        {r.signedPdfUrl ? (
+                          <a
+                            href={`${r.signedPdfUrl}&download=1`}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-[7px] bg-primary px-2.5 text-xs font-medium text-white shadow-card hover:opacity-90"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Sealed PDF
+                          </a>
+                        ) : (
+                          <a
+                            href={`${r.originalPdfUrl}&download=1`}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-xs font-medium text-fg shadow-card hover:border-border-strong"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            PDF
+                          </a>
+                        )}
+                        <Button size="xs" icon={<ShieldCheck className="h-3.5 w-3.5" />} onClick={() => setInspectingRequest(r)}>
+                          Audit Trail
                         </Button>
-                      ) : null,
+                      </div>
+                    </div>
+                    {emailFailure && (
+                      <Alert tone="warning" title="Email delivery failed">
+                        {emailFailure}
+                      </Alert>
                     )}
-                    <a
-                      href={r.signers.find((s) => s.status === 'pending' || s.status === 'viewed')?.signingPath ?? r.signingPath}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-xs font-medium text-fg shadow-card hover:border-border-strong"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      Open
-                    </a>
-                    {r.signedPdfUrl ? (
-                      <a
-                        href={`${r.signedPdfUrl}&download=1`}
-                        className="inline-flex h-7 items-center gap-1.5 rounded-[7px] bg-primary px-2.5 text-xs font-medium text-white shadow-card hover:opacity-90"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Sealed PDF
-                      </a>
-                    ) : (
-                      <a
-                        href={`${r.originalPdfUrl}&download=1`}
-                        className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-xs font-medium text-fg shadow-card hover:border-border-strong"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        PDF
-                      </a>
-                    )}
-                    <Button size="xs" icon={<ShieldCheck className="h-3.5 w-3.5" />} onClick={() => setInspectingRequest(r)}>
-                      Audit Trail
-                    </Button>
-                  </div>
-                </Card>
-              ))}
+                  </Card>
+                );
+              })}
             </div>
           )
         ) : templatesQ.isLoading ? (
@@ -370,13 +458,23 @@ export default function ContractsEsignPage() {
             initialTemplateId={sendingForTemplate === 'pick' ? templates[0]?.id ?? 0 : sendingForTemplate.id}
             mailboxes={sendableMailboxes}
             onClose={() => setSendingForTemplate(null)}
-            onCreated={(req, emailed) => {
+            onCreated={(req, emailed, emailError, requestedEmail) => {
               setSendingForTemplate(null);
               setTab('requests');
               refresh();
               const activeSigner = req.signers.find((s) => s.status === 'pending') ?? req.signers[0];
               void copyText(absoluteUrl(activeSigner?.signingPath ?? req.signingPath));
-              toast.success(emailed ? 'Signing request emailed & link copied' : 'Signing link created & copied');
+              if (requestedEmail && !emailed) {
+                setDeliveryWarning({
+                  requestId: req.id,
+                  recipientEmail: activeSigner?.signerEmail ?? req.signerEmail,
+                  message: emailError || 'Your sending provider rejected or could not deliver this email.',
+                });
+                toast.error('Signing link copied, but the invite email was not delivered');
+              } else {
+                setDeliveryWarning(null);
+                toast.success(emailed ? 'Signing request emailed & link copied' : 'Signing link created & copied');
+              }
             }}
           />
         )}
@@ -900,7 +998,7 @@ function SendRequestDialog({
   initialTemplateId: number;
   mailboxes: Mailbox[];
   onClose: () => void;
-  onCreated: (req: SignatureRequest, emailSent: boolean) => void;
+  onCreated: (req: SignatureRequest, emailSent: boolean, emailError: string | undefined, requestedEmail: boolean) => void;
 }) {
   const [templateId, setTemplateId] = useState<number>(initialTemplateId);
   const selectedTpl = templates.find((t) => t.id === templateId) ?? templates[0];
@@ -926,7 +1024,7 @@ function SendRequestDialog({
     setBusy(true);
     setError('');
     try {
-      const res = await post<{ request: SignatureRequest; emailSent: boolean }>('/esign/requests', {
+      const res = await post<{ request: SignatureRequest; emailSent: boolean; emailError?: string }>('/esign/requests', {
         templateId,
         mailboxId,
         signerName,
@@ -937,7 +1035,7 @@ function SendRequestDialog({
         message: message.trim() || undefined,
         sendEmail,
       });
-      onCreated(res.request, res.emailSent);
+      onCreated(res.request, res.emailSent, res.emailError, sendEmail);
     } catch (err) {
       setError(errorText(err));
       setBusy(false);
@@ -1073,7 +1171,7 @@ function AuditModal({ request: r, onClose }: { request: SignatureRequest; onClos
           {r.auditLog.map((ev, i) => (
             <div key={`${ev.event}-${i}`} className="space-y-0.5 px-3.5 py-2.5 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold uppercase text-fg">{ev.event}</span>
+                <span className={`font-semibold uppercase ${ev.event === 'email_failed' ? 'text-danger' : 'text-fg'}`}>{ev.event}</span>
                 <span className="font-mono text-[11px] text-faint">{ev.timestampUtc}</span>
               </div>
               <div className="text-muted">
