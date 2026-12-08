@@ -214,7 +214,9 @@ body {
 .editor-booking .ProseMirror h1,
 .editor-booking .ProseMirror h2,
 .editor-booking .ProseMirror h3,
-.editor-booking .ProseMirror h4 {
+.editor-booking .ProseMirror h4,
+.editor-booking .ProseMirror h5,
+.editor-booking .ProseMirror h6 {
   font-weight: 600;
   line-height: 1.25;
   color: var(--text);
@@ -229,7 +231,9 @@ body {
 .editor-booking .ProseMirror h3 {
   font-size: 1.15em;
 }
-.editor-booking .ProseMirror h4 {
+.editor-booking .ProseMirror h4,
+.editor-booking .ProseMirror h5,
+.editor-booking .ProseMirror h6 {
   font-size: 1em;
 }
 .editor-booking .ProseMirror a {

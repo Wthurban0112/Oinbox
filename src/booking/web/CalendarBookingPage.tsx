@@ -530,7 +530,7 @@ function EventTypeDialog({
           </Field>
           <Field
             label="Description (optional)"
-            hint="Supports bold, italic, underline, lists, clickable links, or raw HTML."
+            hint="Supports headings, font sizes, bold, italic, underline, lists, clickable links, or raw HTML."
             className="sm:col-span-2"
           >
             <DescriptionEditor value={description} onChange={setDescription} />

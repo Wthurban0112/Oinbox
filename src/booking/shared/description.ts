@@ -63,10 +63,24 @@ const SAFE_COLOR = /^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6})|rgba?\(\s*\d{1,3}\s*,\s*\d{
 export const MIN_BOOKING_FONT_PX = 10;
 export const MAX_BOOKING_FONT_PX = 72;
 
-// Normalizes a CSS font-size value (e.g. "32px", "1.5rem", "150%") within safe bounds, or returns null.
+const KEYWORD_FONT_PX: Record<string, number> = {
+  'xx-small': 10,
+  'x-small': 11,
+  small: 12,
+  smaller: 12,
+  medium: 14,
+  large: 18,
+  larger: 18,
+  'x-large': 24,
+  'xx-large': 32,
+  'xxx-large': 42,
+};
+
+// Normalizes a CSS font-size value (e.g. "32px", "1.5rem", "150%", "x-large") within safe bounds, or returns null.
 export function normalizeFontSizeValue(raw: string): string | null {
   const v = raw.trim().toLowerCase().replace(/\s*!important\s*$/i, '').trim();
   if (!v || UNSAFE_STYLE_VALUE.test(v)) return null;
+  if (v in KEYWORD_FONT_PX) return `${KEYWORD_FONT_PX[v]}px`;
   const m = /^(\d+(?:\.\d+)?)(px|rem|em|pt|%)$/.exec(v);
   if (!m) return null;
   const num = Number(m[1]);
@@ -91,10 +105,12 @@ export function normalizeFontSizeValue(raw: string): string | null {
   return null;
 }
 
-// Converts a CSS font-size string (e.g. "32px", "2rem", "150%") to an approximate pixel integer for toolbar controls.
+// Converts a CSS font-size string (e.g. "32px", "2rem", "150%", "x-large") to an approximate pixel integer for toolbar controls.
 export function parseFontSizePx(raw: string | null | undefined, basePx = 14): number | null {
   if (!raw) return null;
-  const m = /^(\d+(?:\.\d+)?)(px|rem|em|pt|%)$/i.exec(raw.trim());
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed in KEYWORD_FONT_PX) return KEYWORD_FONT_PX[trimmed];
+  const m = /^(\d+(?:\.\d+)?)(px|rem|em|pt|%)$/i.exec(trimmed);
   if (!m) return null;
   const num = Number(m[1]);
   const unit = m[2].toLowerCase();
