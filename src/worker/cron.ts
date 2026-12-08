@@ -13,6 +13,7 @@ import { checkDomainHealth } from './services/domains';
 import { checkForUpdate } from './services/updates';
 import { logError } from './lib/log';
 import { refreshSenderLogos } from './services/sender-logos';
+import { runProactiveFollowups } from '../activity/followups';
 
 async function safely(name: string, fn: () => Promise<unknown>): Promise<void> {
   try {
@@ -31,6 +32,10 @@ export async function handleScheduled(controller: ScheduledController, env: Env)
     await safely('updates', () => checkForUpdate(env, true));
     const domains = await all<{ id: number }>(env.DB, "SELECT id FROM domains WHERE status != 'disabled' LIMIT 5");
     for (const d of domains) await safely('health', () => checkDomainHealth(env, settings, d.id));
+    return;
+  }
+  if (controller.cron === '0 14 * * *') {
+    await safely('proactive-followups', () => runProactiveFollowups(env));
     return;
   }
   await safely('queue', () => processQueue(env));

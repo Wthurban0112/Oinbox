@@ -1,5 +1,6 @@
 import { ensureBookingTables } from '../../booking/worker/schema';
 import { ensureEsignTables } from '../../esign/worker/schema';
+import { ensureActivityTables } from '../../activity/schema';
 
 // Applies the bundled D1 migrations from inside the Worker, so a deploy works whichever command
 // built it (the Deploy button's `npm run deploy`, the dashboard's plain `npx wrangler deploy`, or
@@ -26,6 +27,7 @@ export function ensureMigrated(db: D1Database): Promise<void> {
     .then(() => ensureAiColumns(db))
     .then(() => ensureBookingTables(db))
     .then(() => ensureEsignTables(db))
+    .then(() => ensureActivityTables(db))
     .then(
       () => undefined,
       (e) => {

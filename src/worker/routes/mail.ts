@@ -51,9 +51,9 @@ mail.get('/mailboxes', async (c) => {
   if (!access.length) return c.json([]);
   const ids = access.map((a) => a.mailboxId);
   const [boxes, addresses, labels, unread] = await Promise.all([
-    all<{ id: number; address: string; display_name: string; kind: string; signature: string; ai_auto_draft_enabled: number; state: number }>(
+    all<{ id: number; address: string; display_name: string; kind: string; signature: string; ai_auto_draft_enabled: number; proactive_followup_enabled: number; state: number }>(
       c.env.DB,
-      `SELECT id, address, display_name, kind, signature, ai_auto_draft_enabled, state FROM mailboxes WHERE id IN (${placeholders(ids.length)}) ORDER BY address`,
+      `SELECT id, address, display_name, kind, signature, ai_auto_draft_enabled, proactive_followup_enabled, state FROM mailboxes WHERE id IN (${placeholders(ids.length)}) ORDER BY address`,
       ...ids,
     ),
     all<{ id: number; address: string; mailbox_id: number; is_primary: number; display_name: string | null }>(
@@ -77,6 +77,7 @@ mail.get('/mailboxes', async (c) => {
       canSend: access.find((a) => a.mailboxId === b.id)?.canSend ?? false,
       signature: b.signature,
       aiAutoDraftEnabled: !!b.ai_auto_draft_enabled,
+      proactiveFollowupEnabled: !!b.proactive_followup_enabled,
       state: b.state,
       addresses: addresses.filter((a) => a.mailbox_id === b.id).map((a) => ({ id: a.id, address: a.address, isPrimary: !!a.is_primary, displayName: a.display_name })),
       labels: labels.filter((l) => l.mailbox_id === b.id).map((l) => ({ id: l.id, name: l.name, color: l.color })),

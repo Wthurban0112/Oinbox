@@ -11,6 +11,7 @@ import { CommandPalette, KeyCombo, SHORTCUTS } from '../../pages/mail/CommandPal
 import { LogoMark } from '../Logo';
 import { Dialog, Menu, MenuItem, MenuLabel, MenuSeparator, useToast } from '../ui/overlay';
 import { Avatar, Kbd } from '../ui/misc';
+import { ActivityCenter } from '../../../activity/web/ActivityCenter';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -100,6 +101,7 @@ export function AppShell() {
           <span className="flex-1 text-left">Jump to…</span>
           <Kbd>{isMac ? '⌘K' : 'Ctrl K'}</Kbd>
         </button>
+        <ActivityCenter />
         <Menu
           className="w-[264px]"
           trigger={({ onClick, open }) => (

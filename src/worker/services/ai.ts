@@ -22,6 +22,7 @@ import { bumpState, getMailbox } from './mailboxes';
 import type { ParsedMessage } from './inbound';
 import { saveDraft } from './send';
 import { getThread, listThreads, searchThreads, type ThreadSummary } from './threads';
+import { logMailboxActivity } from '../../activity/logger';
 import {
   activeAiStatus,
   DEFAULT_AI_MODEL,
@@ -351,6 +352,12 @@ export async function maybeAutoDraft(
   ]);
 
   log('ai.autodraft_created', { mailboxId: mailbox.id, threadId: inbound.threadId, draftId });
+  await logMailboxActivity(db, mailbox.id, {
+    eventType: 'ai.draft_created',
+    title: `AI Draft Ready: ${subject}`,
+    description: `Drafted reply to ${toAddr.name || toAddr.address} · ${mailbox.address}`,
+    actionUrl: `/mail/${mailbox.id}/drafts/${inbound.threadId}`,
+  });
   return { created: true, draftId };
 }
 

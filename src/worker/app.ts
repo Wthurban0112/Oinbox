@@ -24,6 +24,7 @@ import { bimi } from './routes/bimi';
 import { publicRoutes } from './routes/public';
 import { bookingRoutes } from '../booking/worker/routes';
 import { esignRoutes } from '../esign/worker/routes';
+import { activityRoutes } from '../activity/routes';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -110,3 +111,4 @@ app.route('/', compose);
 app.route('/', ai);
 app.route('/', bookingRoutes);
 app.route('/', esignRoutes);
+app.route('/', activityRoutes);

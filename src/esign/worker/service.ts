@@ -31,6 +31,7 @@ import type {
 } from '../shared/types';
 import { generateStarterNdaPdf, sealPdfWithFieldsAndCertificate, type SealSignerSummary } from './pdf';
 import { deletePdfFile, getPdfFile, putPdfFile, storageKindOf } from './storage';
+import { logActivity } from '../../activity/logger';
 
 interface TemplateRow {
   id: number;
@@ -963,6 +964,14 @@ export async function getPublicSigningRequest(
       );
     }
     await env.DB.batch(stmts);
+    await logActivity(env.DB, {
+      userId: req.user_id,
+      mailboxId: req.mailbox_id,
+      eventType: 'document.viewed',
+      title: `Document Viewed by ${current.signer_name}`,
+      description: `${req.template_title} · Opened via public signing portal`,
+      actionUrl: '/esign',
+    });
   }
 
   const allFields = parseJson<SignatureField[]>(req.template_fields_json, []);
@@ -1171,6 +1180,15 @@ export async function completePublicSigning(
       req.id,
     );
 
+    await logActivity(env.DB, {
+      userId: req.user_id,
+      mailboxId: req.mailbox_id,
+      eventType: 'document.signed',
+      title: `${req.template_title} Signed by ${signerName}`,
+      description: `Awaiting countersignature from ${nextSigner.signer_name} (${nextSigner.signer_email})`,
+      actionUrl: '/esign',
+    });
+
     return {
       id: req.id,
       status: 'awaiting_countersign',
@@ -1352,6 +1370,15 @@ export async function completePublicSigning(
       }),
     ),
   );
+
+  await logActivity(env.DB, {
+    userId: req.user_id,
+    mailboxId: req.mailbox_id,
+    eventType: 'document.signed',
+    title: `${req.template_title} Signed & Sealed`,
+    description: `Signed by ${partyList} · SHA-256 certificate ready`,
+    actionUrl: '/esign',
+  });
 
   return {
     id: req.id,
