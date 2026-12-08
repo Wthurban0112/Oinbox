@@ -19,6 +19,7 @@ import {
   getTemplatePdf,
   listRequests,
   listTemplates,
+  resendRequestEmail,
   updateTemplate,
 } from './service';
 
@@ -135,6 +136,15 @@ esignRoutes.post('/esign/requests', async (c) => {
 
 esignRoutes.get('/esign/requests/:id', async (c) => {
   return c.json(await getRequest(c.env, currentUser(c), intParam(c, 'id')));
+});
+
+esignRoutes.post('/esign/requests/:id/resend', async (c) => {
+  return c.json(
+    await resendRequestEmail(c.env, currentUser(c), intParam(c, 'id'), {
+      ipAddress: clientIp(c),
+      userAgent: c.req.header('user-agent') ?? '',
+    }),
+  );
 });
 
 esignRoutes.get('/esign/requests/:id/pdf', async (c) => {

@@ -22,7 +22,7 @@ export interface SignatureField {
 }
 
 export interface AuditLogEntry {
-  event: 'created' | 'sent' | 'viewed' | 'signed' | 'countersign_requested' | 'completed' | 'declined';
+  event: 'created' | 'sent' | 'email_failed' | 'viewed' | 'signed' | 'countersign_requested' | 'completed' | 'declined';
   timestampUtc: string;
   actorName: string;
   actorEmail: string;
