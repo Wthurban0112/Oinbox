@@ -248,4 +248,82 @@ describe('Custom Email Folders (src/folders/*)', () => {
     const forbiddenDel = await other.request('DELETE', `/api/folders/rules/${encodeURIComponent(stripeRule.id)}`);
     expect(forbiddenDel.status).toBe(404);
   });
+
+  it('creates a one-click quick sender/domain rule with inline folder creation, moves existing Inbox matches immediately, and auto-routes future mail', async () => {
+    const admin = new Client();
+    await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Deliver 2 emails from vendor.test and 1 unrelated email
+    await deliver(
+      email({ from: 'Billing <billing@vendor.test>', to: 'admin@example.com', subject: 'Jan Invoice', body: 'Amount due.' }),
+      { from: 'billing@vendor.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({ from: 'Support <support@vendor.test>', to: 'admin@example.com', subject: 'Account update', body: 'Updated.' }),
+      { from: 'support@vendor.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({ from: 'VIP <ceo@client.test>', to: 'admin@example.com', subject: 'Strategy call', body: 'Let us chat.' }),
+      { from: 'ceo@client.test', to: 'admin@example.com' },
+    );
+
+    const inboxBefore = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    expect(inboxBefore.threads.length).toBe(3);
+    const billingThread = inboxBefore.threads.find((t: { subject: string }) => t.subject === 'Jan Invoice');
+
+    // One-click quick rule: Entire Domain (@vendor.test) -> inline new folder "Vendor Mail" + markAsRead + moveExisting
+    const res = await admin.post('/api/folders/rules/quick', {
+      threadId: billingThread.id,
+      senderEmail: 'billing@vendor.test',
+      matchType: 'entire_domain',
+      newFolderName: 'Vendor Mail',
+      newFolderColor: '#8b5cf6',
+      markAsRead: true,
+      moveExisting: true,
+    });
+    expect(res.folder.name).toBe('Vendor Mail');
+    expect(res.rule.matchField).toBe('sender_domain');
+    expect(res.rule.matchValue).toBe('@vendor.test');
+    expect(res.movedCount).toBe(2);
+
+    // Inbox now only has the unrelated email
+    const inboxAfter = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    expect(inboxAfter.threads.length).toBe(1);
+    expect(inboxAfter.threads[0].subject).toBe('Strategy call');
+
+    // Both vendor emails are filed in "Vendor Mail" and marked read
+    const vendorFolderThreads = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(res.folder.id)}`);
+    expect(vendorFolderThreads.threads.length).toBe(2);
+    expect(vendorFolderThreads.threads.every((t: { unreadCount: number }) => t.unreadCount === 0)).toBe(true);
+
+    // Future inbound email from another address @vendor.test auto-files into Vendor Mail automatically
+    await deliver(
+      email({ from: 'Notices <notices@vendor.test>', to: 'admin@example.com', subject: 'Feb Statement', body: 'New statement.' }),
+      { from: 'notices@vendor.test', to: 'admin@example.com' },
+    );
+    const vendorFolderAfterFuture = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(res.folder.id)}`);
+    expect(vendorFolderAfterFuture.threads.length).toBe(3);
+    expect(vendorFolderAfterFuture.threads.every((t: { unreadCount: number }) => t.unreadCount === 0)).toBe(true);
+
+    // Multi-tenant isolation: another user cannot run quick rule on admin's thread
+    await admin.post('/api/admin/users', {
+      name: 'Other Member',
+      email: 'other3@example.com',
+      password: 'Password1234!',
+      role: 'member',
+    });
+    const other = new Client();
+    await other.get('/api/auth/session');
+    await other.post('/api/auth/login', { email: 'other3@example.com', password: 'Password1234!' });
+    await other.post('/api/account/password', { current: 'Password1234!', next: 'NewPassword1234!' });
+
+    const forbidden = await other.request('POST', '/api/folders/rules/quick', {
+      threadId: billingThread.id,
+      senderEmail: 'billing@vendor.test',
+      matchType: 'exact_email',
+      newFolderName: 'Stolen',
+    });
+    expect(forbidden.status).toBe(404);
+  });
 });

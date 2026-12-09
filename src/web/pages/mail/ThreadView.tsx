@@ -41,6 +41,7 @@ import {
   TriangleAlert,
   UserCheck,
   UserRound,
+  Zap,
 } from 'lucide-react';
 import { del, get, post, errorText } from '../../lib/api';
 import { bytes, displayName, formatAddress, fullDate, listDate, timeAgo } from '../../lib/format';
@@ -62,6 +63,7 @@ import { PickTimeDialog } from './PickTimeDialog';
 import { useThread, useThreadActions, type Action } from './data';
 import { BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 import { MoveToFolderMenu } from '../../../folders/web/MoveToFolderMenu';
+import { QuickSenderRuleDialog } from '../../../folders/web/QuickSenderRuleDialog';
 import { useCustomFolders, useMoveToFolder } from '../../../folders/web/useFolders';
 
 type ReplyKind = 'reply' | 'replyAll' | 'forward';
@@ -126,9 +128,20 @@ export function ThreadView({
   const [compose, setCompose] = useState<ComposeState | null>(null);
   const [pickSnooze, setPickSnooze] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [quickRuleOpen, setQuickRuleOpen] = useState(false);
   const own = useMemo(() => ownAddresses(mailboxes), [mailboxes]);
   const mailbox = mailboxes.find((m) => m.id === data?.thread.mailboxId);
   const user = useUser();
+  const primarySenderEmail = useMemo(() => {
+    if (!data) return null;
+    const nonDrafts = data.messages.filter((m) => m.status !== 'draft');
+    const latestIn = [...nonDrafts].reverse().find((m) => m.direction === 'in' && m.from.address && !own.has(m.from.address.toLowerCase()));
+    if (latestIn) return latestIn.from.address.toLowerCase();
+    const fallbackIn = [...nonDrafts].reverse().find((m) => m.from.address && !own.has(m.from.address.toLowerCase()));
+    if (fallbackIn) return fallbackIn.from.address.toLowerCase();
+    const externalParticipant = data.thread.participants.find((p) => p.address && !own.has(p.address.toLowerCase()));
+    return externalParticipant?.address.toLowerCase() ?? null;
+  }, [data, own]);
 
   // Open the latest and unread messages; mark the thread read once shown.
   useEffect(() => {
@@ -265,7 +278,16 @@ export function ThreadView({
           mailboxLabel={mailbox ? resolveBrandIdentity(mailbox).label : undefined}
           currentFolderId={t.folderId ?? null}
           inInbox={t.folder === 'inbox' && !t.folderId}
+          senderEmail={primarySenderEmail}
+          onQuickRuleCompleted={onBack}
         />
+        {primarySenderEmail && (
+          <IconButton
+            label={`Always move from ${primarySenderEmail}…`}
+            onClick={() => setQuickRuleOpen(true)}
+            icon={<Zap />}
+          />
+        )}
         {labels.length > 0 && (
           <Menu
             align="start"
@@ -355,7 +377,7 @@ export function ThreadView({
           )}
           {(() => {
             const applicable = customFolders.filter((f) => f.mailboxId === null || f.mailboxId === String(t.mailboxId));
-            if (!applicable.length && !t.folderId) return null;
+            if (!applicable.length && !t.folderId && !primarySenderEmail) return null;
             return (
               <>
                 <MenuSeparator />
@@ -388,6 +410,11 @@ export function ThreadView({
                     {f.name}
                   </MenuItem>
                 ))}
+                {primarySenderEmail && (
+                  <MenuItem icon={<Zap className="text-primary-text" />} onClick={() => setQuickRuleOpen(true)}>
+                    Always move from {primarySenderEmail}…
+                  </MenuItem>
+                )}
               </>
             );
           })()}
@@ -556,6 +583,16 @@ export function ThreadView({
       <ConfirmDialog open={confirmDelete} onClose={() => setConfirmDelete(false)} icon={<Trash2 />} danger title="Delete this conversation forever?" confirmLabel="Delete forever" onConfirm={() => run('delete', {}, 'Deleted forever')}>
         Every message in it is removed. This can't be undone.
       </ConfirmDialog>
+      {primarySenderEmail && (
+        <QuickSenderRuleDialog
+          open={quickRuleOpen}
+          onClose={() => setQuickRuleOpen(false)}
+          threadId={t.id}
+          mailboxId={t.mailboxId}
+          senderEmail={primarySenderEmail}
+          onCompleted={() => onBack()}
+        />
+      )}
     </div>
   );
 }

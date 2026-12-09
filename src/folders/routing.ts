@@ -2,14 +2,18 @@
 // Strictly enforces multi-tenant isolation by user_id and mailbox_id.
 import type { SessionUser } from '../worker/types';
 import { all, first, placeholders, run } from '../worker/db/db';
-import { accessibleMailboxes, assertMailbox } from '../worker/auth/access';
+import { accessibleMailboxes, assertMailbox, assertThread } from '../worker/auth/access';
 import { badRequest, notFound } from '../worker/lib/errors';
+import { isValidAddress, normalizeAddress } from '../worker/mail/address';
 import { bumpState } from '../worker/services/mailboxes';
-import { assertCustomFolder } from './service';
+import { assertCustomFolder, createCustomFolder, listCustomFolders } from './service';
 import type {
   CreateFolderRuleInput,
+  CustomFolder,
   FolderRoutingRule,
   FolderRuleMatch,
+  QuickFolderRuleInput,
+  QuickFolderRuleResult,
   RuleMatchField,
   RuleMatchOperator,
   RunFolderRulesResult,
@@ -559,5 +563,168 @@ export async function runFolderRulesOnInbox(
     scanned: threads.length,
     filed: updates.length,
     markedRead,
+  };
+}
+
+// ── One-Click Thread Action: "Always move emails from this sender..." ────────────────────────
+// Creates (or reuses) target folder, saves an active folder_routing_rules entry for user_id,
+// moves the active thread + optionally all other unfiled Inbox threads from the same sender/domain.
+export async function createQuickSenderRule(
+  db: D1Database,
+  user: SessionUser,
+  input: QuickFolderRuleInput,
+): Promise<QuickFolderRuleResult> {
+  const threadAccess = await assertThread(db, user, input.threadId);
+  const mailboxId = threadAccess.mailboxId;
+
+  const normalizedEmail = normalizeAddress(input.senderEmail.trim());
+  if (!normalizedEmail || !isValidAddress(normalizedEmail)) {
+    throw badRequest('Enter a valid sender email address.');
+  }
+
+  const domain = extractDomain(normalizedEmail);
+  if (input.matchType === 'entire_domain' && !domain) {
+    throw badRequest('Could not extract a domain from this sender address.');
+  }
+
+  const matchField: RuleMatchField = input.matchType === 'entire_domain' ? 'sender_domain' : 'sender_email';
+  const matchOperator: RuleMatchOperator = 'equals';
+  const matchValue = input.matchType === 'entire_domain' ? `@${domain}` : normalizedEmail;
+  const ruleName =
+    input.matchType === 'entire_domain'
+      ? `Always move @${domain}`
+      : `Always move ${normalizedEmail}`;
+
+  // Resolve target folder: create inline if newFolderName is provided, otherwise use selected folderId.
+  let folder: CustomFolder;
+  const newName = input.newFolderName?.trim();
+  if (newName) {
+    const existing = (await listCustomFolders(db, user, mailboxId)).find(
+      (f) => f.name.toLowerCase() === newName.toLowerCase() && (f.mailboxId === String(mailboxId) || f.mailboxId === null),
+    );
+    folder = existing ?? (await createCustomFolder(db, user, {
+      name: newName,
+      color: input.newFolderColor ?? undefined,
+      mailboxId,
+    }));
+  } else if (input.folderId?.trim()) {
+    const verified = await assertCustomFolder(db, user, input.folderId.trim());
+    if (verified.mailbox_id !== null && Number(verified.mailbox_id) !== mailboxId) {
+      throw badRequest('Selected folder belongs to a different business mailbox.');
+    }
+    const listed = await listCustomFolders(db, user, mailboxId);
+    folder = listed.find((f) => f.id === verified.id) ?? {
+      id: verified.id,
+      userId: verified.user_id,
+      mailboxId: verified.mailbox_id,
+      name: verified.name,
+      color: verified.color,
+      unreadCount: 0,
+      threadCount: 0,
+      createdAt: verified.created_at,
+    };
+  } else {
+    throw badRequest('Choose an existing folder or enter a new folder name.');
+  }
+
+  // Create active routing rule scoped strictly to this user and mailbox.
+  const rule = await createFolderRoutingRule(db, user, {
+    name: ruleName.slice(0, 80),
+    mailboxId,
+    folderId: folder.id,
+    matchField,
+    matchOperator,
+    matchValue,
+    markAsRead: !!input.markAsRead,
+    isActive: true,
+  });
+
+  // Collect current thread + any other unfiled Inbox threads from this sender/domain in this mailbox.
+  const targetThreadIds = new Set<number>([threadAccess.threadId]);
+  if (input.moveExisting !== false) {
+    const inboxThreads = await all<{ id: number }>(
+      db,
+      `SELECT id
+         FROM threads
+        WHERE mailbox_id = ?
+          AND folder = 'inbox'
+          AND folder_id IS NULL
+          AND snoozed_until IS NULL
+          AND message_count > 0
+        ORDER BY last_message_at DESC
+        LIMIT 200`,
+      mailboxId,
+    );
+
+    const candidateIds = inboxThreads.map((t) => t.id).filter((id) => id !== threadAccess.threadId);
+    const CHUNK = 80;
+    for (let i = 0; i < candidateIds.length; i += CHUNK) {
+      const ids = candidateIds.slice(i, i + CHUNK);
+      const msgs = await all<{ thread_id: number; from_addr: string }>(
+        db,
+        `SELECT thread_id, from_addr
+           FROM messages
+          WHERE thread_id IN (${placeholders(ids.length)}) AND status != 'draft'
+          ORDER BY CASE WHEN direction = 'in' THEN 0 ELSE 1 END ASC, sent_at DESC, id DESC`,
+        ...ids,
+      );
+      const seen = new Set<number>();
+      for (const m of msgs) {
+        if (seen.has(m.thread_id)) continue;
+        seen.add(m.thread_id);
+        if (matchesFolderRule(rule, { senderEmail: m.from_addr ?? '', subject: '', snippetOrBody: '' })) {
+          targetThreadIds.add(m.thread_id);
+        }
+      }
+    }
+  }
+
+  const moveIds = [...targetThreadIds];
+  const now = Date.now();
+  const markRead = !!input.markAsRead;
+  const BATCH = 40;
+  for (let i = 0; i < moveIds.length; i += BATCH) {
+    const slice = moveIds.slice(i, i + BATCH);
+    const stmts: D1PreparedStatement[] = [];
+    for (const tid of slice) {
+      if (markRead) {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE threads
+                  SET folder_id = ?,
+                      folder = CASE WHEN folder IN ('trash', 'spam', 'archive') THEN 'inbox' ELSE folder END,
+                      snoozed_until = NULL,
+                      unread_count = 0,
+                      updated_at = ?
+                WHERE id = ?`,
+            )
+            .bind(folder.id, now, tid),
+          db.prepare('UPDATE messages SET is_read = 1 WHERE thread_id = ? AND is_read = 0').bind(tid),
+        );
+      } else {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE threads
+                  SET folder_id = ?,
+                      folder = CASE WHEN folder IN ('trash', 'spam', 'archive') THEN 'inbox' ELSE folder END,
+                      snoozed_until = NULL,
+                      updated_at = ?
+                WHERE id = ?`,
+            )
+            .bind(folder.id, now, tid),
+        );
+      }
+    }
+    await db.batch(stmts);
+  }
+
+  await db.batch([bumpState(db, mailboxId)]);
+
+  return {
+    rule,
+    folder,
+    movedCount: moveIds.length,
   };
 }

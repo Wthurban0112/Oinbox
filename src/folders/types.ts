@@ -76,3 +76,20 @@ export interface RunFolderRulesResult {
   filed: number;
   markedRead: number;
 }
+
+export interface QuickFolderRuleInput {
+  threadId: number;
+  senderEmail: string;
+  matchType: 'exact_email' | 'entire_domain';
+  folderId?: string | null;
+  newFolderName?: string | null;
+  newFolderColor?: string | null;
+  markAsRead?: boolean;
+  moveExisting?: boolean;
+}
+
+export interface QuickFolderRuleResult {
+  rule: FolderRoutingRule;
+  folder: CustomFolder;
+  movedCount: number;
+}

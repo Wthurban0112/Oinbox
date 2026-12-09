@@ -15,6 +15,7 @@ import {
 } from './service';
 import {
   createFolderRoutingRule,
+  createQuickSenderRule,
   deleteFolderRoutingRule,
   listFolderRoutingRules,
   runFolderRulesOnInbox,
@@ -73,6 +74,17 @@ const runRulesSchema = z.object({
   mailboxId: z.number().int().positive().nullable().optional(),
 });
 
+const quickRuleSchema = z.object({
+  threadId: z.number().int().positive(),
+  senderEmail: z.string().trim().email().max(254),
+  matchType: z.enum(['exact_email', 'entire_domain']),
+  folderId: z.string().trim().min(1).max(64).nullable().optional(),
+  newFolderName: z.string().trim().min(1).max(50).nullable().optional(),
+  newFolderColor: hexColor.nullable().optional(),
+  markAsRead: z.boolean().optional().default(false),
+  moveExisting: z.boolean().optional().default(true),
+});
+
 export const folderRoutes = new Hono<AppBindings>();
 
 // ── Folder Routing Rules (registered before /folders/:id) ────────────────────────────────────
@@ -95,6 +107,13 @@ folderRoutes.post('/folders/rules', async (c) => {
   const input = await body(c, createRuleSchema);
   const rule = await createFolderRoutingRule(c.env.DB, user, input);
   return c.json({ rule }, 201);
+});
+
+folderRoutes.post('/folders/rules/quick', async (c) => {
+  const user = currentUser(c);
+  const input = await body(c, quickRuleSchema);
+  const result = await createQuickSenderRule(c.env.DB, user, input);
+  return c.json(result, 201);
 });
 
 folderRoutes.post('/folders/rules/run', async (c) => {
