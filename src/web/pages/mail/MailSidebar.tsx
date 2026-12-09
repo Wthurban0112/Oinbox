@@ -1,13 +1,18 @@
 import { useState, type ReactNode } from 'react';
-import { NavLink } from 'react-router';
-import { AlarmClock, Archive, CalendarClock, ChevronDown, FileText, Inbox, Layers, Mails, OctagonAlert, Send, Settings, SquarePen, Star, Trash2, UserCheck, UsersRound, X } from 'lucide-react';
+import { NavLink, useNavigate } from 'react-router';
+import { AlarmClock, Archive, CalendarClock, ChevronDown, FileText, Folder, Inbox, Layers, Mails, OctagonAlert, Plus, Send, Settings, SquarePen, Star, Trash2, UserCheck, UsersRound, X } from 'lucide-react';
 import { cn, storageGet, storageSet } from '../../lib/utils';
+import { errorText } from '../../lib/api';
 import { useSession } from '../../lib/session';
 import type { Mailbox } from '../../lib/types';
 import { LogoMark } from '../../components/Logo';
 import { Avatar } from '../../components/ui/misc';
+import { ConfirmDialog, useToast } from '../../components/ui/overlay';
 import { labelDot } from './labels';
 import { resolveBrandIdentity } from '../../../crm/web/BrandBadge';
+import type { CustomFolder } from '../../../folders/types';
+import { FolderDialog } from '../../../folders/web/FolderDialog';
+import { useCustomFolders, useDeleteFolder } from '../../../folders/web/useFolders';
 
 const FOLDERS = [
   { view: 'inbox', label: 'Inbox', Icon: Inbox },
@@ -91,6 +96,12 @@ export function MailSidebar({
 }) {
   const { data: session } = useSession();
   const user = session?.user;
+  const navigate = useNavigate();
+  const toast = useToast();
+  const { data: customFolders = [] } = useCustomFolders();
+  const deleteFolder = useDeleteFolder();
+  const [creatingFor, setCreatingFor] = useState<{ mailboxId: number | null; label?: string } | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState<CustomFolder | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => storageGet('oi.sidebar', {}));
   const toggle = (k: string) => {
     const next = { ...collapsed, [k]: !collapsed[k] };
@@ -118,36 +129,101 @@ export function MailSidebar({
     );
   };
 
+  // Custom Folders section placed above Labels, matching OpenInbox's sidebar typography and spacing.
+  const customFoldersBlock = (base: string, mailboxId: number | null, mailboxLabel?: string) => {
+    const scoped =
+      mailboxId === null
+        ? customFolders.filter((f) => f.mailboxId === null)
+        : customFolders.filter((f) => f.mailboxId === String(mailboxId) || (!multi && f.mailboxId === null));
+    return (
+      <>
+        <div className="mt-1.5 flex h-[26px] shrink-0 items-center justify-between px-2 text-[11.5px] font-medium text-faint">
+          <span>Folders</span>
+          <button
+            type="button"
+            onClick={() => setCreatingFor({ mailboxId, label: mailboxLabel })}
+            aria-label="New folder"
+            title="New folder"
+            className="grid h-5 w-5 place-items-center rounded text-faint transition-colors hover:bg-surface-2 hover:text-fg"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        {scoped.map((f) => {
+          const active = current === base && view === `folder-${f.id}`;
+          return (
+            <div key={f.id} className="group/folder relative flex items-center">
+              <NavLink
+                to={`/mail/${base}/folder-${f.id}`}
+                onClick={onNavigate}
+                className={cn(
+                  row,
+                  'min-w-0 flex-1 pr-7',
+                  active
+                    ? 'bg-primary-soft font-semibold text-primary-text'
+                    : f.unreadCount > 0
+                      ? 'font-semibold text-fg hover:bg-surface-2'
+                      : 'text-muted hover:bg-surface-2 hover:text-fg',
+                )}
+              >
+                <Folder className="h-[17px] w-[17px] shrink-0 md:h-[15px] md:w-[15px]" style={{ color: f.color }} />
+                <span className="truncate">{f.name}</span>
+                <Count n={f.unreadCount} strong={f.unreadCount > 0} active={active} />
+              </NavLink>
+              <button
+                type="button"
+                aria-label={`Delete folder ${f.name}`}
+                title="Delete folder"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDeletingFolder(f);
+                }}
+                className="absolute right-1 grid h-5 w-5 place-items-center rounded text-faint opacity-0 transition-opacity group-hover/folder:opacity-100 hover:bg-surface-3 hover:text-danger focus:opacity-100"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+      </>
+    );
+  };
+
   // One inbox's folders and labels; `base` is its id in the URL ("all" when it's the only one).
-  const folders = (m: Mailbox, base: string) => (
-    <>
-      {FOLDERS.map((f) =>
-        item(base, f.view, f.label, f.Icon, {
-          count: f.view === 'inbox' ? m.unread.inbox : f.view === 'spam' ? m.unread.spam : f.view === 'drafts' ? m.unread.drafts : undefined,
-          strong: f.view === 'inbox',
-        }),
-      )}
-      {m.kind === 'shared' && item(base, 'assigned', 'Assigned to me', UserCheck)}
-      {m.labels.length > 0 && (
-        <>
-          <div className="mt-1.5 flex h-[26px] shrink-0 items-center px-2 text-[11.5px] font-medium text-faint">Labels</div>
-          {m.labels.map((l) => (
-            <NavLink
-              key={l.id}
-              to={`/mail/${base}/label-${l.id}`}
-              onClick={onNavigate}
-              className={cn(row, current === base && view === `label-${l.id}` ? 'bg-primary-soft font-semibold text-primary-text' : 'text-muted hover:bg-surface-2 hover:text-fg')}
-            >
-              <span className="grid w-[18px] shrink-0 place-items-center md:w-[15px]">
-                <span className="h-2 w-2 rounded-full" style={labelDot(l.color)} />
-              </span>
-              <span className="truncate">{l.name}</span>
-            </NavLink>
-          ))}
-        </>
-      )}
-    </>
-  );
+  const folders = (m: Mailbox, base: string) => {
+    const brand = resolveBrandIdentity(m);
+    return (
+      <>
+        {FOLDERS.map((f) =>
+          item(base, f.view, f.label, f.Icon, {
+            count: f.view === 'inbox' ? m.unread.inbox : f.view === 'spam' ? m.unread.spam : f.view === 'drafts' ? m.unread.drafts : undefined,
+            strong: f.view === 'inbox',
+          }),
+        )}
+        {m.kind === 'shared' && item(base, 'assigned', 'Assigned to me', UserCheck)}
+        {customFoldersBlock(base, m.id, brand.label)}
+        {m.labels.length > 0 && (
+          <>
+            <div className="mt-1.5 flex h-[26px] shrink-0 items-center px-2 text-[11.5px] font-medium text-faint">Labels</div>
+            {m.labels.map((l) => (
+              <NavLink
+                key={l.id}
+                to={`/mail/${base}/label-${l.id}`}
+                onClick={onNavigate}
+                className={cn(row, current === base && view === `label-${l.id}` ? 'bg-primary-soft font-semibold text-primary-text' : 'text-muted hover:bg-surface-2 hover:text-fg')}
+              >
+                <span className="grid w-[18px] shrink-0 place-items-center md:w-[15px]">
+                  <span className="h-2 w-2 rounded-full" style={labelDot(l.color)} />
+                </span>
+                <span className="truncate">{l.name}</span>
+              </NavLink>
+            ))}
+          </>
+        )}
+      </>
+    );
+  };
 
   return (
     <div className="flex h-full flex-col">
@@ -216,6 +292,7 @@ export function MailSidebar({
             <Group title="All Businesses" icon={<Layers />} tone="primary" open={!collapsed.all} onToggle={() => toggle('all')} unread={totalUnread}>
               {item('all', 'inbox', 'Unified inbox', Inbox, { count: totalUnread, strong: true })}
               {FOLDERS.slice(1).map((f) => item('all', f.view, f.label, f.Icon, { count: f.view === 'drafts' ? totalDrafts : undefined }))}
+              {customFoldersBlock('all', null)}
             </Group>
             {mailboxes.map((m) => {
               const key = String(m.id);
@@ -272,6 +349,42 @@ export function MailSidebar({
           <Settings className="h-[18px] w-[18px]" />
         </NavLink>
       </div>
+
+      <FolderDialog
+        open={!!creatingFor}
+        onClose={() => setCreatingFor(null)}
+        mailboxId={creatingFor?.mailboxId ?? null}
+        mailboxLabel={creatingFor?.label}
+      />
+
+      <ConfirmDialog
+        open={!!deletingFolder}
+        onClose={() => setDeletingFolder(null)}
+        icon={<Trash2 />}
+        danger
+        title={`Delete folder “${deletingFolder?.name ?? ''}”?`}
+        confirmLabel="Delete folder"
+        onConfirm={() => {
+          if (!deletingFolder) return;
+          const target = deletingFolder;
+          setDeletingFolder(null);
+          void deleteFolder
+            .mutateAsync(target.id)
+            .then((r) => {
+              toast.success(
+                r.movedBackToInbox > 0
+                  ? `Deleted "${target.name}" · ${r.movedBackToInbox} conversation${r.movedBackToInbox === 1 ? '' : 's'} moved back to Inbox`
+                  : `Deleted "${target.name}"`,
+              );
+              if (view === `folder-${target.id}`) {
+                navigate(`/mail/${current}/inbox`);
+              }
+            })
+            .catch((e) => toast.error(errorText(e)));
+        }}
+      >
+        Emails inside this folder will be moved back to your main Inbox. No messages will be deleted.
+      </ConfirmDialog>
     </div>
   );
 }

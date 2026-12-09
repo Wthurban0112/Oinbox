@@ -19,6 +19,7 @@ import {
   FileImage,
   FileSpreadsheet,
   FileText,
+  Folder,
   Forward,
   Inbox,
   Info,
@@ -60,6 +61,8 @@ import { Composer, withSignature, type ComposeState, type SendRequest } from './
 import { PickTimeDialog } from './PickTimeDialog';
 import { useThread, useThreadActions, type Action } from './data';
 import { BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
+import { MoveToFolderMenu } from '../../../folders/web/MoveToFolderMenu';
+import { useCustomFolders, useMoveToFolder } from '../../../folders/web/useFolders';
 
 type ReplyKind = 'reply' | 'replyAll' | 'forward';
 
@@ -98,6 +101,7 @@ export function ThreadView({
   onToggleAi,
   crmOpen,
   onToggleCrm,
+  showBrandBadge = false,
 }: {
   threadId: number;
   mailboxes: Mailbox[];
@@ -110,9 +114,12 @@ export function ThreadView({
   onToggleAi?: () => void;
   crmOpen?: boolean;
   onToggleCrm?: () => void;
+  showBrandBadge?: boolean;
 }) {
   const { data, isLoading, error } = useThread(threadId);
   const act = useThreadActions();
+  const { data: customFolders = [] } = useCustomFolders();
+  const moveToFolder = useMoveToFolder();
   const toast = useToast();
   const qc = useQueryClient();
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
@@ -252,6 +259,13 @@ export function ThreadView({
         {sep}
         <IconButton label="Mark unread" shortcut="⇧U" onClick={() => run('unread', {}, undefined)} icon={<Mail />} />
         {snoozeMenu()}
+        <MoveToFolderMenu
+          threadIds={[t.id]}
+          mailboxId={t.mailboxId}
+          mailboxLabel={mailbox ? resolveBrandIdentity(mailbox).label : undefined}
+          currentFolderId={t.folderId ?? null}
+          inInbox={t.folder === 'inbox' && !t.folderId}
+        />
         {labels.length > 0 && (
           <Menu
             align="start"
@@ -339,6 +353,44 @@ export function ThreadView({
               Report spam
             </MenuItem>
           )}
+          {(() => {
+            const applicable = customFolders.filter((f) => f.mailboxId === null || f.mailboxId === String(t.mailboxId));
+            if (!applicable.length && !t.folderId) return null;
+            return (
+              <>
+                <MenuSeparator />
+                <MenuLabel>Move to Folder</MenuLabel>
+                {(t.folder !== 'inbox' || t.folderId) && (
+                  <MenuItem
+                    icon={<Inbox />}
+                    onClick={() =>
+                      void moveToFolder
+                        .mutateAsync({ threadIds: [t.id], folderId: null })
+                        .then(() => toast.success('Moved to Inbox'))
+                        .catch((e) => toast.error(errorText(e)))
+                    }
+                  >
+                    Move to Inbox
+                  </MenuItem>
+                )}
+                {applicable.map((f) => (
+                  <MenuItem
+                    key={f.id}
+                    checked={t.folderId === f.id}
+                    icon={<Folder className="h-3.5 w-3.5" style={{ color: f.color }} />}
+                    onClick={() =>
+                      void moveToFolder
+                        .mutateAsync({ threadIds: [t.id], folderId: f.id })
+                        .then(() => toast.success(`Moved to "${f.name}"`))
+                        .catch((e) => toast.error(errorText(e)))
+                    }
+                  >
+                    {f.name}
+                  </MenuItem>
+                ))}
+              </>
+            );
+          })()}
           {labels.length > 0 && (
             <>
               <MenuSeparator />
@@ -353,33 +405,44 @@ export function ThreadView({
         <div className="mx-auto flex max-w-[860px] flex-col gap-3 px-3.5 pt-[18px] pb-10 md:px-9 md:pt-7">
           <div className="px-1 pb-2 md:px-0.5">
             <h1 className="text-xl leading-[1.3] font-semibold tracking-[-0.02em] break-words text-pretty md:text-[22px]">{t.subject || '(no subject)'}</h1>
-            {(t.labels.length > 0 || t.folder === 'spam' || t.snoozedUntil || mailbox) && (
-              <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                {mailbox && (() => {
-                  const brand = resolveBrandIdentity(mailbox);
-                  return <BrandBadge label={brand.label} color={brand.color} size="sm" />;
-                })()}
-                {t.labels.map((id) => {
-                  const l = labels.find((x) => x.id === id);
-                  return l ? (
-                    <span key={id} className="label-chip inline-flex h-[22px] items-center gap-1.5 rounded-md px-2 text-xs font-medium" style={labelChip(l.color)}>
-                      <span className="h-[7px] w-[7px] rounded-full" style={labelDot(l.color)} />
-                      {l.name}
+            {(() => {
+              const activeFolder = t.folderId ? customFolders.find((f) => f.id === t.folderId) : null;
+              const hasBadges = t.labels.length > 0 || t.folder === 'spam' || !!t.snoozedUntil || !!activeFolder || (showBrandBadge && !!mailbox);
+              if (!hasBadges) return null;
+              return (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {showBrandBadge && mailbox && (() => {
+                    const brand = resolveBrandIdentity(mailbox);
+                    return <BrandBadge label={brand.label} color={brand.color} size="sm" />;
+                  })()}
+                  {activeFolder && (
+                    <span className="inline-flex h-[22px] items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 text-xs font-medium text-fg">
+                      <Folder className="h-3 w-3 shrink-0" style={{ color: activeFolder.color }} />
+                      {activeFolder.name}
                     </span>
-                  ) : null;
-                })}
-                {t.folder === 'spam' && (
-                  <Badge tone="warning">
-                    <OctagonAlert /> Spam
-                  </Badge>
-                )}
-                {t.snoozedUntil && (
-                  <Badge tone="primary">
-                    <Clock /> Snoozed until {listDate(t.snoozedUntil)} {new Date(t.snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
-                  </Badge>
-                )}
-              </div>
-            )}
+                  )}
+                  {t.labels.map((id) => {
+                    const l = labels.find((x) => x.id === id);
+                    return l ? (
+                      <span key={id} className="label-chip inline-flex h-[22px] items-center gap-1.5 rounded-md px-2 text-xs font-medium" style={labelChip(l.color)}>
+                        <span className="h-[7px] w-[7px] rounded-full" style={labelDot(l.color)} />
+                        {l.name}
+                      </span>
+                    ) : null;
+                  })}
+                  {t.folder === 'spam' && (
+                    <Badge tone="warning">
+                      <OctagonAlert /> Spam
+                    </Badge>
+                  )}
+                  {t.snoozedUntil && (
+                    <Badge tone="primary">
+                      <Clock /> Snoozed until {listDate(t.snoozedUntil)} {new Date(t.snoozedUntil).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}
+                    </Badge>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {messages.length > 0 && (

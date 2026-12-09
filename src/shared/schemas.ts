@@ -169,8 +169,9 @@ export const threadActionSchema = z.object({
 // An action on every conversation in a view, one batch per request (see routes/mail.ts).
 export const viewActionSchema = z.object({
   mailbox: z.union([z.literal('all'), id]),
-  view: z.enum(['inbox', 'sent', 'drafts', 'starred', 'snoozed', 'archive', 'allmail', 'spam', 'trash', 'label', 'assigned']),
+  view: z.enum(['inbox', 'sent', 'drafts', 'starred', 'snoozed', 'archive', 'allmail', 'spam', 'trash', 'label', 'folder', 'assigned']),
   label: id.optional(),
+  folder: z.string().trim().min(1).max(64).optional(),
   cursor: z.string().max(64).nullable().optional(),
   action: threadAction,
   labelId: id.optional(),

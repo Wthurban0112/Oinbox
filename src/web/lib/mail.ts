@@ -3,7 +3,7 @@ import { FOLDERS } from '../../shared/constants';
 import { displayName, fullDate } from './format';
 import type { Address, Mailbox, Message } from './types';
 
-export type View = (typeof FOLDERS)[number] | 'scheduled' | 'assigned' | `label-${number}` | 'search';
+export type View = (typeof FOLDERS)[number] | 'scheduled' | 'assigned' | `label-${number}` | `folder-${string}` | 'search';
 
 export const VIEW_LABELS: Record<string, string> = {
   inbox: 'Inbox',
@@ -22,6 +22,7 @@ export const VIEW_LABELS: Record<string, string> = {
 
 export function viewQuery(view: string): string {
   if (view.startsWith('label-')) return `view=label&label=${view.slice(6)}`;
+  if (view.startsWith('folder-')) return `view=folder&folder=${encodeURIComponent(view.slice(7))}`;
   return `view=${view}`;
 }
 
