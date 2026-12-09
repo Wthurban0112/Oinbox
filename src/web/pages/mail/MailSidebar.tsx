@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { NavLink, useNavigate } from 'react-router';
-import { AlarmClock, Archive, CalendarClock, ChevronDown, FileText, Folder, Inbox, Layers, Mails, OctagonAlert, Plus, Send, Settings, SquarePen, Star, Trash2, UserCheck, UsersRound, X } from 'lucide-react';
+import { AlarmClock, Archive, CalendarClock, ChevronDown, FileText, Folder, Inbox, Layers, Mails, OctagonAlert, Plus, Send, Settings, SquarePen, Star, Trash2, UserCheck, UsersRound, X, Zap } from 'lucide-react';
 import { cn, storageGet, storageSet } from '../../lib/utils';
 import { errorText } from '../../lib/api';
 import { useSession } from '../../lib/session';
@@ -158,7 +158,7 @@ export function MailSidebar({
                 onClick={onNavigate}
                 className={cn(
                   row,
-                  'min-w-0 flex-1 pr-7',
+                  'min-w-0 flex-1 pr-12',
                   active
                     ? 'bg-primary-soft font-semibold text-primary-text'
                     : f.unreadCount > 0
@@ -170,19 +170,38 @@ export function MailSidebar({
                 <span className="truncate">{f.name}</span>
                 <Count n={f.unreadCount} strong={f.unreadCount > 0} active={active} />
               </NavLink>
-              <button
-                type="button"
-                aria-label={`Delete folder ${f.name}`}
-                title="Delete folder"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDeletingFolder(f);
-                }}
-                className="absolute right-1 grid h-5 w-5 place-items-center rounded text-faint opacity-0 transition-opacity group-hover/folder:opacity-100 hover:bg-surface-3 hover:text-danger focus:opacity-100"
-              >
-                <Trash2 className="h-3 w-3" />
-              </button>
+              <div className="absolute right-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/folder:opacity-100 focus-within:opacity-100">
+                <button
+                  type="button"
+                  aria-label={`Create rule for ${f.name}`}
+                  title="Create auto-routing rule"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onNavigate?.();
+                    const qs = new URLSearchParams({ folder: f.id });
+                    if (f.mailboxId) qs.set('inbox', f.mailboxId);
+                    else if (mailboxId !== null) qs.set('inbox', String(mailboxId));
+                    navigate(`/settings/folder-rules?${qs.toString()}`);
+                  }}
+                  className="grid h-5 w-5 place-items-center rounded text-faint hover:bg-surface-3 hover:text-primary-text"
+                >
+                  <Zap className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete folder ${f.name}`}
+                  title="Delete folder"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDeletingFolder(f);
+                  }}
+                  className="grid h-5 w-5 place-items-center rounded text-faint hover:bg-surface-3 hover:text-danger"
+                >
+                  <Trash2 className="h-3 w-3" />
+                </button>
+              </div>
             </div>
           );
         })}

@@ -16,6 +16,7 @@ import { Dialog } from '../../components/ui/overlay';
 import { labelChip, labelDot } from '../mail/labels';
 import { BRAND_COLOR_PRESETS, BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 import { KnowledgeBaseSettings } from '../../../knowledge/web/KnowledgeBaseSettings';
+import { FolderRulesSettings } from '../../../folders/web/FolderRulesSettings';
 
 interface BoxSettings {
   signature: string;
@@ -38,13 +39,14 @@ interface Filter {
   enabled: boolean;
 }
 
-export type MailSection = 'signature' | 'auto-reply' | 'ai-assistant' | 'knowledge-base' | 'forwarding' | 'labels' | 'filters' | 'import-export';
+export type MailSection = 'signature' | 'auto-reply' | 'ai-assistant' | 'knowledge-base' | 'folder-rules' | 'forwarding' | 'labels' | 'filters' | 'import-export';
 
 export const MAIL_SECTIONS: { id: MailSection; label: string; description: string }[] = [
   { id: 'signature', label: 'Signature & Identity', description: 'Business badge label, color pill, sender name, and email signature for this mailbox.' },
   { id: 'auto-reply', label: 'Auto-reply', description: "Answer incoming mail automatically, for example while you're away. Each sender gets it at most once every 4 days; mailing lists never do." },
   { id: 'ai-assistant', label: 'AI Assistant', description: 'Control Workers AI auto-drafting and custom tone or business instructions for this mailbox.' },
   { id: 'knowledge-base', label: 'Knowledge Base', description: 'Approved FAQs, pricing, and policies injected into AI auto-drafts and the AI side panel for this business.' },
+  { id: 'folder-rules', label: 'Folder Rules', description: 'Automatically file incoming emails into your custom folders using deterministic zero-neuron rules.' },
   { id: 'forwarding', label: 'Forwarding', description: 'Keep a copy here and forward every message to another address. Forwarding goes through Cloudflare, not your sending quota.' },
   { id: 'labels', label: 'Labels', description: 'Organize conversations. Filters can apply labels automatically.' },
   { id: 'filters', label: 'Filters', description: 'Rules applied to new mail as it arrives, in order.' },
@@ -81,6 +83,7 @@ export function MailboxSettings({ section }: { section: MailSection }) {
       {section === 'auto-reply' && <AutoReply box={box} key={box.id} />}
       {section === 'ai-assistant' && <AiAssistant box={box} key={box.id} />}
       {section === 'knowledge-base' && <KnowledgeBaseSettings box={box} key={box.id} />}
+      {section === 'folder-rules' && <FolderRulesSettings box={box} mailboxes={boxes.data} key={box.id} />}
       {section === 'forwarding' && <Forwarding box={box} key={box.id} />}
       {section === 'labels' && <Labels box={box} key={box.id} />}
       {section === 'filters' && <Filters box={box} key={box.id} />}

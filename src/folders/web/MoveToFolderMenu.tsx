@@ -1,12 +1,13 @@
 // Reusable "Move to Folder" dropdown menu for ThreadView and ThreadList bulk toolbars.
 import { useMemo, useState } from 'react';
-import { ChevronDown, Folder, FolderInput, FolderPlus, Inbox } from 'lucide-react';
+import { ChevronDown, Folder, FolderInput, FolderPlus, Inbox, Zap } from 'lucide-react';
 import { errorText } from '../../web/lib/api';
 import { cn } from '../../web/lib/utils';
 import { Menu, MenuItem, MenuLabel, MenuSeparator, useToast } from '../../web/components/ui/overlay';
 import { Tooltip } from '../../web/components/ui/tooltip';
 import type { CustomFolder } from '../types';
 import { FolderDialog } from './FolderDialog';
+import { QuickSenderRuleDialog } from './QuickSenderRuleDialog';
 import { useCustomFolders, useMoveToFolder } from './useFolders';
 
 export function MoveToFolderMenu({
@@ -16,7 +17,9 @@ export function MoveToFolderMenu({
   currentFolderId = null,
   inInbox = false,
   compact = false,
+  senderEmail,
   onMoved,
+  onQuickRuleCompleted,
 }: {
   threadIds: number[];
   mailboxId: number | null;
@@ -24,12 +27,15 @@ export function MoveToFolderMenu({
   currentFolderId?: string | null;
   inInbox?: boolean;
   compact?: boolean;
+  senderEmail?: string | null;
   onMoved?: (folder: CustomFolder | null) => void;
+  onQuickRuleCompleted?: () => void;
 }) {
   const { data: allFolders = [] } = useCustomFolders();
   const move = useMoveToFolder();
   const toast = useToast();
   const [createOpen, setCreateOpen] = useState(false);
+  const [quickRuleOpen, setQuickRuleOpen] = useState(false);
 
   // Only show folders valid for the target thread(s): matching mailbox or global folders.
   const applicableFolders = useMemo(() => {
@@ -51,11 +57,14 @@ export function MoveToFolderMenu({
     }
   };
 
+  const singleThreadId = threadIds.length === 1 ? threadIds[0] : null;
+  const cleanSender = senderEmail?.trim().toLowerCase() || null;
+
   return (
     <>
       <Menu
         align="start"
-        className="w-[230px]"
+        className="w-[250px]"
         trigger={({ onClick, open }) => (
           <Tooltip content="Move to Folder">
             <button
@@ -96,6 +105,11 @@ export function MoveToFolderMenu({
           ))
         )}
         <MenuSeparator />
+        {singleThreadId && mailboxId !== null && cleanSender && (
+          <MenuItem icon={<Zap className="text-primary-text" />} onClick={() => setQuickRuleOpen(true)}>
+            <span className="truncate">Always move from {cleanSender}…</span>
+          </MenuItem>
+        )}
         <MenuItem icon={<FolderPlus />} onClick={() => setCreateOpen(true)}>
           New folder…
         </MenuItem>
@@ -110,6 +124,17 @@ export function MoveToFolderMenu({
           void handleMove(created);
         }}
       />
+
+      {singleThreadId && mailboxId !== null && cleanSender && (
+        <QuickSenderRuleDialog
+          open={quickRuleOpen}
+          onClose={() => setQuickRuleOpen(false)}
+          threadId={singleThreadId}
+          mailboxId={mailboxId}
+          senderEmail={cleanSender}
+          onCompleted={() => onQuickRuleCompleted?.()}
+        />
+      )}
     </>
   );
 }

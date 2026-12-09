@@ -127,4 +127,203 @@ describe('Custom Email Folders (src/folders/*)', () => {
     const delRes = await other.request('DELETE', `/api/folders/${encodeURIComponent(folder.id)}`);
     expect(delRes.status).toBe(404);
   });
+
+  it('auto-routes inbound emails by deterministic priority rules, supports mark_as_read, runs on existing Inbox, and enforces multi-tenant isolation', async () => {
+    const admin = new Client();
+    await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Create two target folders
+    const { folder: receipts } = await admin.post('/api/folders', {
+      name: 'Receipts',
+      color: '#10b981',
+      mailboxId: box.id,
+    });
+    const { folder: invoices } = await admin.post('/api/folders', {
+      name: 'Client Invoices',
+      color: '#3b82f6',
+      mailboxId: box.id,
+    });
+
+    // Deliver two pre-existing unfiled Inbox emails BEFORE rules exist
+    await deliver(
+      email({ from: 'Stripe Billing <billing@stripe.com>', to: 'admin@example.com', subject: 'Your receipt from Stripe', body: 'Receipt #9001' }),
+      { from: 'billing@stripe.com', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({ from: 'Friend <friend@personal.test>', to: 'admin@example.com', subject: 'Coffee tomorrow?', body: 'Are you free at 10am?' }),
+      { from: 'friend@personal.test', to: 'admin@example.com' },
+    );
+
+    // Create two priority-ordered rules:
+    // Priority 0: sender_domain ends_with "@stripe.com" -> Receipts (mark_as_read = true)
+    // Priority 1: body_or_subject contains "invoice" -> Client Invoices (mark_as_read = false)
+    const { rule: stripeRule } = await admin.post('/api/folders/rules', {
+      name: 'Stripe Receipts',
+      mailboxId: box.id,
+      folderId: receipts.id,
+      matchField: 'sender_domain',
+      matchOperator: 'ends_with',
+      matchValue: '@stripe.com',
+      markAsRead: true,
+      priority: 0,
+    });
+    const { rule: invoiceRule } = await admin.post('/api/folders/rules', {
+      name: 'Client Invoices',
+      mailboxId: box.id,
+      folderId: invoices.id,
+      matchField: 'body_or_subject',
+      matchOperator: 'contains',
+      matchValue: 'invoice',
+      markAsRead: false,
+      priority: 1,
+    });
+    expect(stripeRule.id).toBeTruthy();
+    expect(invoiceRule.id).toBeTruthy();
+
+    // 1. Run Rules Now on existing unfiled Inbox threads
+    const runRes = await admin.post('/api/folders/rules/run', {});
+    expect(runRes.scanned).toBe(2);
+    expect(runRes.filed).toBe(1);
+    expect(runRes.markedRead).toBe(1);
+
+    const inboxAfterRun = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    expect(inboxAfterRun.threads.length).toBe(1);
+    expect(inboxAfterRun.threads[0].subject).toBe('Coffee tomorrow?');
+
+    const receiptsAfterRun = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(receipts.id)}`);
+    expect(receiptsAfterRun.threads.length).toBe(1);
+    expect(receiptsAfterRun.threads[0].unreadCount).toBe(0);
+
+    // 2. Inbound auto-routing (priority 0 wins over priority 1 when both match!)
+    await deliver(
+      email({ from: 'Stripe Invoices <invoices@stripe.com>', to: 'admin@example.com', subject: 'Your Stripe Invoice #55', body: 'Attached invoice.' }),
+      { from: 'invoices@stripe.com', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({ from: 'Acme AP <ap@clientcorp.test>', to: 'admin@example.com', subject: 'Q4 Statement', body: 'Please pay this invoice by Friday.' }),
+      { from: 'ap@clientcorp.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({ from: 'Lead <lead@newco.test>', to: 'admin@example.com', subject: 'Partnership chat', body: 'Would love to connect.' }),
+      { from: 'lead@newco.test', to: 'admin@example.com' },
+    );
+
+    // Stripe email went to Receipts (priority 0) & auto-marked read
+    const receiptsNow = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(receipts.id)}`);
+    expect(receiptsNow.threads.length).toBe(2);
+    expect(receiptsNow.threads.every((t: { unreadCount: number }) => t.unreadCount === 0)).toBe(true);
+
+    // ClientCorp invoice went to Client Invoices (unread = 1)
+    const invoicesNow = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(invoices.id)}`);
+    expect(invoicesNow.threads.length).toBe(1);
+    expect(invoicesNow.threads[0].unreadCount).toBe(1);
+
+    // Unmatched lead email landed normally in Inbox alongside Coffee tomorrow
+    const inboxFinal = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    expect(inboxFinal.threads.length).toBe(2);
+
+    // Existing CRM contact history still sees the routed sender normally
+    const crm = await admin.get('/api/crm/contact?email=ap@clientcorp.test');
+    expect(crm.history.threadCount).toBe(1);
+
+    // 3. Pause a rule via PATCH and confirm multi-tenant isolation
+    await admin.patch(`/api/folders/rules/${encodeURIComponent(invoiceRule.id)}`, { isActive: false });
+    const listedRules = await admin.get('/api/folders/rules');
+    expect(listedRules.rules.find((r: { id: string }) => r.id === invoiceRule.id).isActive).toBe(false);
+
+    await admin.post('/api/admin/users', {
+      name: 'Second User',
+      email: 'second@example.com',
+      password: 'Password1234!',
+      role: 'member',
+    });
+    const other = new Client();
+    await other.get('/api/auth/session');
+    await other.post('/api/auth/login', { email: 'second@example.com', password: 'Password1234!' });
+    await other.post('/api/account/password', { current: 'Password1234!', next: 'NewPassword1234!' });
+
+    const otherRules = await other.get('/api/folders/rules');
+    expect(otherRules.rules.length).toBe(0);
+    const forbiddenDel = await other.request('DELETE', `/api/folders/rules/${encodeURIComponent(stripeRule.id)}`);
+    expect(forbiddenDel.status).toBe(404);
+  });
+
+  it('creates a one-click quick sender/domain rule with inline folder creation, moves existing Inbox matches immediately, and auto-routes future mail', async () => {
+    const admin = new Client();
+    await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Deliver 2 emails from vendor.test and 1 unrelated email
+    await deliver(
+      email({ from: 'Billing <billing@vendor.test>', to: 'admin@example.com', subject: 'Jan Invoice', body: 'Amount due.' }),
+      { from: 'billing@vendor.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({ from: 'Support <support@vendor.test>', to: 'admin@example.com', subject: 'Account update', body: 'Updated.' }),
+      { from: 'support@vendor.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({ from: 'VIP <ceo@client.test>', to: 'admin@example.com', subject: 'Strategy call', body: 'Let us chat.' }),
+      { from: 'ceo@client.test', to: 'admin@example.com' },
+    );
+
+    const inboxBefore = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    expect(inboxBefore.threads.length).toBe(3);
+    const billingThread = inboxBefore.threads.find((t: { subject: string }) => t.subject === 'Jan Invoice');
+
+    // One-click quick rule: Entire Domain (@vendor.test) -> inline new folder "Vendor Mail" + markAsRead + moveExisting
+    const res = await admin.post('/api/folders/rules/quick', {
+      threadId: billingThread.id,
+      senderEmail: 'billing@vendor.test',
+      matchType: 'entire_domain',
+      newFolderName: 'Vendor Mail',
+      newFolderColor: '#8b5cf6',
+      markAsRead: true,
+      moveExisting: true,
+    });
+    expect(res.folder.name).toBe('Vendor Mail');
+    expect(res.rule.matchField).toBe('sender_domain');
+    expect(res.rule.matchValue).toBe('@vendor.test');
+    expect(res.movedCount).toBe(2);
+
+    // Inbox now only has the unrelated email
+    const inboxAfter = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    expect(inboxAfter.threads.length).toBe(1);
+    expect(inboxAfter.threads[0].subject).toBe('Strategy call');
+
+    // Both vendor emails are filed in "Vendor Mail" and marked read
+    const vendorFolderThreads = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(res.folder.id)}`);
+    expect(vendorFolderThreads.threads.length).toBe(2);
+    expect(vendorFolderThreads.threads.every((t: { unreadCount: number }) => t.unreadCount === 0)).toBe(true);
+
+    // Future inbound email from another address @vendor.test auto-files into Vendor Mail automatically
+    await deliver(
+      email({ from: 'Notices <notices@vendor.test>', to: 'admin@example.com', subject: 'Feb Statement', body: 'New statement.' }),
+      { from: 'notices@vendor.test', to: 'admin@example.com' },
+    );
+    const vendorFolderAfterFuture = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(res.folder.id)}`);
+    expect(vendorFolderAfterFuture.threads.length).toBe(3);
+    expect(vendorFolderAfterFuture.threads.every((t: { unreadCount: number }) => t.unreadCount === 0)).toBe(true);
+
+    // Multi-tenant isolation: another user cannot run quick rule on admin's thread
+    await admin.post('/api/admin/users', {
+      name: 'Other Member',
+      email: 'other3@example.com',
+      password: 'Password1234!',
+      role: 'member',
+    });
+    const other = new Client();
+    await other.get('/api/auth/session');
+    await other.post('/api/auth/login', { email: 'other3@example.com', password: 'Password1234!' });
+    await other.post('/api/account/password', { current: 'Password1234!', next: 'NewPassword1234!' });
+
+    const forbidden = await other.request('POST', '/api/folders/rules/quick', {
+      threadId: billingThread.id,
+      senderEmail: 'billing@vendor.test',
+      matchType: 'exact_email',
+      newFolderName: 'Stolen',
+    });
+    expect(forbidden.status).toBe(404);
+  });
 });
