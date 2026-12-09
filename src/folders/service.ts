@@ -249,12 +249,16 @@ export async function deleteCustomFolder(
             WHERE folder_id = ? AND mailbox_id IN (${placeholders(mailboxIds.length)})`,
         )
         .bind(now, existing.id, ...mailboxIds),
+      db.prepare('DELETE FROM folder_routing_rules WHERE folder_id = ? AND user_id = ?').bind(existing.id, String(user.id)),
       db.prepare('DELETE FROM custom_folders WHERE id = ? AND user_id = ?').bind(existing.id, String(user.id)),
       ...affectedBoxes.map((b) => bumpState(db, b.mailbox_id)),
     ];
     await db.batch(stmts);
   } else {
-    await run(db, 'DELETE FROM custom_folders WHERE id = ? AND user_id = ?', existing.id, String(user.id));
+    await db.batch([
+      db.prepare('DELETE FROM folder_routing_rules WHERE folder_id = ? AND user_id = ?').bind(existing.id, String(user.id)),
+      db.prepare('DELETE FROM custom_folders WHERE id = ? AND user_id = ?').bind(existing.id, String(user.id)),
+    ]);
   }
 
   return { movedBackToInbox: affectedRows };

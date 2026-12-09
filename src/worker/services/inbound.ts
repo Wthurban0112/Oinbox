@@ -26,6 +26,7 @@ import { bumpState, type AutoReply } from './mailboxes';
 import { maybeAutoReply } from './autoreply';
 import { maybeAutoDraft } from './ai';
 import { noteSenderStmt, senderDomain } from './sender-logos';
+import { evaluateFolderRoutingRulesForMailbox } from '../../folders/routing';
 
 export interface Recipient {
   mailboxId: number;
@@ -263,11 +264,21 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
   }
 
   const folder = spamReason ? 'spam' : (actions.folder ?? o.folderOverride ?? 'inbox');
-  const isRead = actions.markRead || o.markRead ? 1 : 0;
+  const snippet = makeSnippet(p.text);
+  const routeMatch =
+    folder === 'inbox'
+      ? await evaluateFolderRoutingRulesForMailbox(env.DB, {
+          mailboxId,
+          senderEmail: p.from.address,
+          subject: p.subject,
+          snippetOrBody: p.text || snippet,
+        })
+      : null;
+  const matchedFolderId = routeMatch?.folderId ?? null;
+  const isRead = actions.markRead || o.markRead || routeMatch?.markAsRead ? 1 : 0;
   const thread = await findThread(env.DB, mailboxId, p);
   const threadId = thread?.id ?? newId();
   const messageId = newId();
-  const snippet = makeSnippet(p.text);
   const body = fitBody({
     subject: p.subject,
     fromText: `${p.from.name} ${p.from.address}`.trim(),
@@ -286,23 +297,25 @@ export async function ingest(c: Context, bytes: Uint8Array, o: IngestOptions): P
     stmts.push(
       db
         .prepare(
-          `UPDATE threads SET folder = ?, snippet = ?, participants = ?, message_count = message_count + 1,
+          `UPDATE threads SET folder = ?, folder_id = CASE WHEN ? = 'inbox' THEN COALESCE(?, folder_id) ELSE NULL END,
+             snippet = ?, participants = ?, message_count = message_count + 1,
              unread_count = unread_count + ?, has_attachments = MAX(has_attachments, ?), starred = MAX(starred, ?),
              last_message_at = MAX(last_message_at, ?), last_inbound_at = ?, snoozed_until = NULL, updated_at = ? WHERE id = ?`,
         )
-        .bind(folder, snippet, JSON.stringify(participants), isRead ? 0 : 1, hasAttachments ? 1 : 0, actions.star ? 1 : 0, sortTime, now, now, threadId),
+        .bind(folder, folder, matchedFolderId, snippet, JSON.stringify(participants), isRead ? 0 : 1, hasAttachments ? 1 : 0, actions.star ? 1 : 0, sortTime, now, now, threadId),
     );
   } else {
     stmts.push(
       db
         .prepare(
-          `INSERT INTO threads (id, mailbox_id, folder, subject, subject_norm, snippet, participants, message_count, unread_count,
-             has_attachments, starred, last_message_at, last_inbound_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO threads (id, mailbox_id, folder, folder_id, subject, subject_norm, snippet, participants, message_count, unread_count,
+             has_attachments, starred, last_message_at, last_inbound_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           threadId,
           mailboxId,
           folder,
+          matchedFolderId,
           p.subject,
           normalizeSubject(p.subject),
           snippet,
