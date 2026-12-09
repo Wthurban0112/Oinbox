@@ -35,6 +35,8 @@ No per-seat fees, no servers to run, no vendor holding your mail.
 - [Calendar & Booking](#calendar--booking)
 - [Contracts & E-Sign](#contracts--e-sign)
 - [Activity Center & Proactive Follow-Ups](#activity-center--proactive-follow-ups)
+- [Multi-Business CRM & AI Knowledge Base](#multi-business-crm--ai-knowledge-base)
+- [Custom Folders & Auto-Routing Rules](#custom-folders--auto-routing-rules)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Deploy](#deploy)
@@ -77,7 +79,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 **Mail**
 - Receive on any domain in your Cloudflare account. Email Routing is set up for you.
 - Send through Resend, Brevo, Mailjet, Cloudflare Email Sending or any SMTP server. When one provider hits its free limit, mail falls back to another.
-- Threads, All Mail, search (`from:` `has:attachment` `before:`), labels, filters, snooze, scheduled and undo send.
+- Threads, All Mail, unified **All Businesses / All Unread** view, search (`from:` `has:attachment` `before:`), custom folders, zero-neuron auto-routing rules, labels, filters, snooze, scheduled and undo send.
 - Forwarding: keep the mail here and forward a copy to Gmail or any other address. Cloudflare does the forwarding, so it doesn't use your sending quota.
 - Command palette and keyboard shortcuts, dark mode, mobile layout.
 
@@ -93,7 +95,7 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 **AI Assistant (Workers AI + Multi-Provider)**
 - Collapsible AI side panel to summarize threads, search your own mailboxes, check calendar availability/booking links, draft NDA signing links, and generate or refine reply drafts.
 - Built-in Cloudflare Workers AI (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) plus OpenAI, Anthropic, Google Gemini, OpenRouter, or any custom OpenAI-compatible API with preset model dropdowns, fallback ordering, and usage meters.
-- Optional per-mailbox inbound auto-drafting (`off` by default) with custom per-mailbox AI instructions.
+- Optional per-mailbox inbound auto-drafting (`off` by default) with custom per-mailbox AI instructions and neuron-safe per-business Knowledge Snippet + CRM contact note grounding.
 - Draft-only by design: replies are saved into **Drafts** for human review and never sent automatically.
 - Prompt-injection scanning on inbound mail and strict multi-tenant isolation across users and mailboxes.
 
@@ -114,6 +116,16 @@ OpenInbox is built for everyday conversations. It is not a bulk or marketing sen
 - Top-bar **Activity Bell (`🔔`)** with unread badge and slide-over **Activity Center** drawer unifying AI auto-drafts, bookings, e-signature views/completions, and follow-up nudges across your mailboxes, with type filters, click-to-jump navigation, and **Mark all as read**.
 - Visibility-aware live polling (pauses automatically when the browser tab is hidden) with dismissible pop-up notification banners and an optional **Browser Desktop Notifications** toggle.
 - Neuron-safe Proactive Follow-Up Reminders running via daily Cloudflare Cron (`"0 14 * * *"`) or manual trigger: 0-neuron alerts for contracts unsigned > 48h, plus opt-in per-mailbox follow-up drafts for unanswered sent threads > 72h (capped at 3 lightweight Workers AI drafts per run, saved strictly as Drafts).
+
+**Multi-Business CRM & AI Knowledge Base**
+- Custom per-mailbox **Business Label** and **Badge Color** shown contextually in **All Businesses / All Unread**, the Email Composer (**Sending as…**), and the **Activity Center** (and hidden in single-mailbox views to keep inboxes clutter-free).
+- Collapsible **Contact & CRM Card** on every open thread with editable contact details, tags, debounced auto-saving **Private Notes**, and 360° interaction history across past email threads, Bookings, and E-Sign documents.
+- Per-mailbox **Knowledge Base** FAQ/pricing/policy snippets with top-3 keyword matching and CRM note injection into both inbound auto-drafting and the AI side panel.
+
+**Custom Folders & Auto-Routing Rules**
+- Dedicated **Folders** section in the left sidebar (above **Labels**) with color-coded folders, unread counts, **Move to Folder** / **Move to Inbox** actions (single & bulk), and safe thread-preserving folder deletion.
+- Zero-neuron deterministic **Folder Rules** (priority-ordered matching on sender email, sender domain, subject, or subject/body + optional auto mark-as-read) with one-click **Run Rules Now** for existing Inbox threads.
+- One-click **"Always move from [sender]…"** (`⚡`) quick-rule popover inside any open thread to match an exact email or entire domain, pick or create a folder inline, save the rule, and move matching Inbox threads right away.
 
 **Security**
 - HTML mail is sanitized and sandboxed, and remote images are blocked until you allow them.
@@ -158,9 +170,9 @@ Everything runs inside your own Cloudflare account. There is no OpenInbox server
 | Part | What it does |
 | --- | --- |
 | **Cloudflare Email Routing** | Receives mail for your domains and hands it to the Worker |
-| **One Worker** | Runs the web app, mail/booking/e-sign/activity APIs, inbound mail handling, `pdf-lib` PDF sealing, and scheduled jobs (including daily proactive follow-ups) |
-| **One D1 database** | Stores mailboxes, messages, users, availability/bookings, contract templates/audit trails, activity logs, and settings (self-initializing on first request) |
-| **Cloudflare Workers AI** | Powers the collapsible AI side panel, optional per-mailbox inbound auto-drafting, and capped proactive follow-up drafts (with optional external AI providers) |
+| **One Worker** | Runs the web app, mail/CRM/knowledge/folder/booking/e-sign/activity APIs, inbound mail handling & zero-neuron folder routing, `pdf-lib` PDF sealing, and scheduled jobs (including daily proactive follow-ups) |
+| **One D1 database** | Stores mailboxes, messages, custom folders & routing rules, CRM contacts, AI knowledge snippets, users, availability/bookings, contract templates/audit trails, activity logs, and settings (self-initializing on first request) |
+| **Cloudflare Workers AI** | Powers the collapsible AI side panel, optional per-mailbox inbound auto-drafting grounded in per-business knowledge snippets & CRM notes, and capped proactive follow-up drafts (with optional external AI providers) |
 | **A sending provider** | Delivers outgoing mail, `.ics` booking confirmations (with attachments & e-sign links), and sealed PDF contracts (Resend, Brevo, Mailjet, Cloudflare or SMTP), with fallback between them |
 | **R2 (`DOCS_BUCKET` / optional)** | Stores PDF contract templates, sealed e-signatures, and booking confirmation attachments (with automatic D1 chunked fallback if unbound), plus optional large email attachments |
 
@@ -241,6 +253,39 @@ A unified, 100% serverless real-time Command Center (`src/activity/*`) built on 
   - Runs once daily via Cloudflare Cron (`"0 14 * * *"`) or on demand from the drawer's **Check Follow-Ups** button (`POST /api/activity/run-followups`).
   - **Unsigned Contracts (> 48h — 0 AI Neurons):** Pure SQL checks detect `pending`/`viewed` e-signature requests older than 48 hours and log deterministic `followup.nudged` activity items with zero AI token spend.
   - **Unanswered Sent Threads (> 72h — Opt-In & Hard-Capped):** For mailboxes where **Proactive follow-up drafts** (`proactive_followup_enabled`) is turned on in **Mail settings → AI Assistant**, SQL locates sent threads with no reply after 72 hours, drafts a concise check-in using lightweight `@cf/meta/llama-3.1-8b-instruct` (**hard-capped at 3 threads per daily run** to stay comfortably within Workers AI's free tier), saves each follow-up strictly in **Drafts** for human review, and deduplicates so no thread or contract is nudged twice.
+
+## Multi-Business CRM & AI Knowledge Base
+
+Three interconnected multi-business intelligence modules (`src/crm/*`, `src/knowledge/*`) running 100% serverlessly on Cloudflare Workers + D1 with self-initializing tables (`crm_contacts`, `ai_knowledge_snippets`, plus `mailboxes.brand_label` and `mailboxes.brand_color`) and strict `user_id` + `mailbox_id` isolation.
+
+- **Cross-Business Identity Badges & Unified Master View:**
+  - Configure a custom **Business Label** (`brand_label`, defaulting to the domain name) and **Badge Color** (`brand_color`) per mailbox under **Mail settings → Signature & Identity**.
+  - Use the **All Businesses** / **All Unread** toggle in the left sidebar to monitor every business mailbox in one unified list.
+  - **Context-Aware Visibility:** Color-coded business pill badges appear automatically where cross-account context matters—inside **All Businesses** / **All Unread**, the Email Composer (**Sending as…**), and the **Activity Center** feed—while staying hidden in single-mailbox views (`Inbox`, `Sent`, `Drafts`, `Starred`, or a single mailbox's custom folder) to keep your thread list clean.
+- **Auto-Enriched CRM Contact Sidebar (`src/crm/*`):**
+  - Open any email thread to view the collapsible **Contact & CRM Card** in the right-hand panel for the external sender/recipient.
+  - Edit `full_name`, `company`, `phone`, and `tags` (e.g., `VIP, Lead`), plus a debounced auto-saving **Private Notes** field stored in `crm_contacts`.
+  - **360° Interaction History:** Automatically aggregates past email threads with that contact, upcoming/past **Bookings** (`bookings`), and sent/signed **Documents & NDAs** (`signature_requests`) directly from D1.
+- **Per-Business AI Knowledge Snippets & Neuron-Safe Context Injection (`src/knowledge/*`):**
+  - Manage approved FAQ, pricing, retainer, and policy snippets per business mailbox under **Mail settings → Knowledge Base** (`/settings/knowledge`), with optional trigger keywords (`price, cost, quote`) and active/inactive toggles.
+  - Before calling Workers AI (or your configured external AI provider), both **inbound auto-drafting** and the **AI side panel** fetch up to the **top 3 matching active snippets** for that mailbox plus any saved **CRM `private_notes` and `tags`** for the sender—grounding replies in approved business facts while keeping prompt tokens and free-tier neuron usage low.
+
+## Custom Folders & Auto-Routing Rules
+
+Organize high-volume multi-business inboxes cleanly with dedicated Custom Folders and zero-neuron deterministic Auto-Routing Rules (`src/folders/*`) backed by self-initializing D1 tables (`custom_folders`, `folder_routing_rules`, and nullable `threads.folder_id`)—fully backwards-compatible with existing Labels, Search, AI, Bookings, and CRM history.
+
+- **Custom Email Folders:**
+  - Manage folders directly from the **Folders** section in the left sidebar (above **Labels**) with a **`+`** button to create named, color-coded folders (scoped to a specific business mailbox or global across your mailboxes) and live unread badges per folder.
+  - Move individual threads or bulk selections using **Move to Folder** in the thread toolbar (removing them from the main Inbox where `folder_id IS NULL` while keeping all Labels, CRM history, and searchability intact), or click **Move to Inbox** to return them.
+  - Deleting a custom folder safely resets all of its threads back to `folder_id = NULL` (returning them to Inbox) without deleting any messages.
+- **Zero-Neuron Auto-Routing Folder Rules (`src/folders/routing.ts`):**
+  - Manage rules in **Mail settings → Folder Rules** (or via the quick **`⚡`** shortcut next to any folder in the left sidebar).
+  - Match incoming mail deterministically in TypeScript (**0 AI neurons**) by `sender_email`, `sender_domain`, `subject`, or `body_or_subject` using `contains`, `equals`, or `ends_with`, scoped to a specific mailbox or all mailboxes, with priority ordering (first match wins) and an optional **Mark as read automatically** toggle.
+  - Runs automatically in the inbound Worker alongside Labels, AI auto-drafting, CRM tracking, and Activity Center logging.
+  - Click **Run Rules Now** (`POST /api/folders/rules/run`) to scan up to 200 recent unfiled Inbox threads and file all matches immediately.
+- **One-Click "Always move from [sender]…" Shortcut (`POST /api/folders/rules/quick`):**
+  - Inside any open email thread, click the **`⚡`** quick-rule button (or **Always move from [sender]…** inside the **Move to Folder** / mobile More menu) to open a pre-filled popover.
+  - Toggle between matching the **Exact Email** (e.g., `billing@vendor.com`) or the **Entire Domain** (`@vendor.com`), pick an existing custom folder or create a new one inline, optionally check **Mark as read**, and click **Save & Move** to create the permanent routing rule and immediately move the current thread (and any other unfiled Inbox emails from that sender/domain) into the folder.
 
 ## Deploy
 
@@ -382,6 +427,8 @@ These are planned or in progress and are **not available yet**:
 - [x] **Calendar & Booking:** native Cal.com-style weekly availability, Rich Text & Raw HTML descriptions, confirmation email attachments, auto-generated E-Signature links, public `/book/:username/:slug` booking pages, automatic `.ics` invites, and AI scheduling tools.
 - [x] **Contracts & E-Sign:** native DocuSeal-style multi-party PDF template field editor (`pdfjs-dist`), public `/sign/:signing_token` portal, `pdf-lib` sealing with SHA-256 Certificate of Completion, post-signing custom packets & chain-to-booking, Resend Email + delivery diagnostics, R2 storage + D1 fallback, and AI contract drafting tools.
 - [x] **Activity Center & Proactive Follow-Ups:** top-bar unread bell + slide-over event drawer, visibility-aware live pop-up banners + browser desktop notifications, and neuron-safe daily cron + manual proactive follow-up reminders.
+- [x] **Multi-Business CRM, Identity Badges & AI Knowledge Base:** unified All Businesses / All Unread view with context-aware brand badges, auto-enriched Contact & CRM thread sidebar (notes, tags, 360° email/booking/e-sign history), and per-business AI Knowledge Snippets with neuron-safe top-3 prompt injection.
+- [x] **Custom Folders & Zero-Neuron Auto-Routing Rules:** left-sidebar Custom Folders above Labels, Move to Folder / Move to Inbox actions, deterministic priority-ordered Folder Rules with one-click **Run Rules Now**, and one-click **"Always move from [sender]…"** shortcut inside open threads.
 - [ ] **Webhooks** for incoming mail.
 
 Ideas and pull requests for any of these are welcome.
