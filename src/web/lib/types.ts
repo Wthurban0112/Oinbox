@@ -124,6 +124,7 @@ export interface ThreadSummary {
   id: number;
   mailboxId: number;
   folder: string;
+  folderId?: string | null;
   subject: string;
   snippet: string;
   participants: Address[];

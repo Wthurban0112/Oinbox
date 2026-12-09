@@ -479,6 +479,7 @@ function MailApp() {
             onToggleAi={() => setAiOpen((v) => !v)}
             crmOpen={crmOpen}
             onToggleCrm={() => setCrmOpen((v) => !v)}
+            showBrandBadge={mailboxParam === 'all' && mailboxes.length > 1}
           />
         ) : (
           <div className="flex h-full flex-col items-center justify-center pb-10 text-center">

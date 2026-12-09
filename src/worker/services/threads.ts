@@ -15,6 +15,7 @@ export interface ThreadRow {
   id: number;
   mailbox_id: number;
   folder: string;
+  folder_id: string | null;
   subject: string;
   snippet: string;
   participants: string;
@@ -34,6 +35,7 @@ export interface ThreadSummary {
   id: number;
   mailboxId: number;
   folder: string;
+  folderId: string | null;
   subject: string;
   snippet: string;
   participants: Address[];
@@ -50,13 +52,14 @@ export interface ThreadSummary {
 }
 
 const COLUMNS =
-  'id, mailbox_id, folder, subject, snippet, participants, message_count, unread_count, draft_count, has_attachments, starred, last_message_at, last_sent_at, snoozed_until, assigned_to, updated_at';
+  'id, mailbox_id, folder, folder_id, subject, snippet, participants, message_count, unread_count, draft_count, has_attachments, starred, last_message_at, last_sent_at, snoozed_until, assigned_to, updated_at';
 
 function summary(r: ThreadRow, labels: number[]): ThreadSummary {
   return {
     id: r.id,
     mailboxId: r.mailbox_id,
     folder: r.folder,
+    folderId: r.folder_id ?? null,
     subject: r.subject,
     snippet: r.snippet,
     participants: parseJson(r.participants, []),
@@ -85,8 +88,9 @@ async function withLabels(db: D1Database, rows: ThreadRow[]): Promise<ThreadSumm
 
 export interface ListParams {
   mailboxIds: number[];
-  view: Folder | 'label' | 'scheduled' | 'assigned';
+  view: Folder | 'label' | 'folder' | 'scheduled' | 'assigned';
   labelId?: number;
+  folderId?: string;
   userId?: number;
   unreadOnly?: boolean;
   cursor?: string | null;
@@ -97,7 +101,7 @@ export interface ListParams {
 function viewSql(view: ListParams['view']): { where: string; sort: string } {
   switch (view) {
     case 'inbox':
-      return { where: "folder = 'inbox' AND snoozed_until IS NULL AND message_count > 0", sort: 'last_message_at' };
+      return { where: "folder = 'inbox' AND folder_id IS NULL AND snoozed_until IS NULL AND message_count > 0", sort: 'last_message_at' };
     case 'archive':
       return { where: "folder = 'archive' AND message_count > 0", sort: 'last_message_at' };
     case 'spam':
@@ -155,6 +159,17 @@ export async function countView(db: D1Database, p: ListParams, cap = 10_000): Pr
       cap + 1,
     );
     count = r?.n ?? 0;
+  } else if (p.view === 'folder') {
+    if (!p.folderId) throw badRequest('Missing folder.');
+    const r = await first<{ n: number }>(
+      db,
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM threads
+        WHERE folder_id = ? AND mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND folder NOT IN ('trash', 'spam') ${p.unreadOnly ? 'AND unread_count > 0' : ''} LIMIT ?)`,
+      p.folderId,
+      ...p.mailboxIds,
+      cap + 1,
+    );
+    count = r?.n ?? 0;
   } else if (p.view === 'scheduled') {
     throw badRequest('This view cannot be counted.');
   } else {
@@ -193,6 +208,19 @@ async function viewPage<T extends Pick<ThreadRow, 'id' | 'last_message_at' | 'la
           ${cursor ? 'AND (t.last_message_at < ? OR (t.last_message_at = ? AND t.id < ?))' : ''}
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
       p.labelId,
+      ...p.mailboxIds,
+      ...(cursor ? [cursor.t, cursor.t, cursor.id] : []),
+      limit + 1,
+    );
+  } else if (p.view === 'folder') {
+    if (!p.folderId) throw badRequest('Missing folder.');
+    rows = await all<T>(
+      db,
+      `SELECT ${columns} FROM threads
+        WHERE folder_id = ? AND mailbox_id IN (${placeholders(p.mailboxIds.length)}) AND folder NOT IN ('trash', 'spam') ${p.unreadOnly ? 'AND unread_count > 0' : ''}
+          ${cursor ? 'AND (last_message_at < ? OR (last_message_at = ? AND id < ?))' : ''}
+        ORDER BY last_message_at DESC, id DESC LIMIT ?`,
+      p.folderId,
       ...p.mailboxIds,
       ...(cursor ? [cursor.t, cursor.t, cursor.id] : []),
       limit + 1,
@@ -236,7 +264,13 @@ export async function unreadCounts(db: D1Database, mailboxIds: number[]): Promis
   if (!mailboxIds.length) return out;
   const rows = await all<{ mailbox_id: number; folder: string; n: number }>(
     db,
-    `SELECT mailbox_id, folder, COUNT(*) AS n FROM threads WHERE mailbox_id IN (${placeholders(mailboxIds.length)}) AND unread_count > 0 AND snoozed_until IS NULL GROUP BY mailbox_id, folder`,
+    `SELECT mailbox_id, folder, COUNT(*) AS n
+       FROM threads
+      WHERE mailbox_id IN (${placeholders(mailboxIds.length)})
+        AND unread_count > 0
+        AND snoozed_until IS NULL
+        AND (folder != 'inbox' OR folder_id IS NULL)
+      GROUP BY mailbox_id, folder`,
     ...mailboxIds,
   );
   const drafts = await all<{ mailbox_id: number; n: number }>(
@@ -466,12 +500,12 @@ export async function applyThreadAction(
     case 'notspam':
     case 'trash':
       stmts.push(
-        db.prepare(`UPDATE threads SET folder = ?, snoozed_until = NULL, updated_at = ? WHERE id IN ${inList}`).bind(folderOf[action], now, ...ids),
+        db.prepare(`UPDATE threads SET folder = ?, folder_id = NULL, snoozed_until = NULL, updated_at = ? WHERE id IN ${inList}`).bind(folderOf[action], now, ...ids),
       );
       break;
     case 'snooze':
       if (!opts.until || opts.until < now) throw badRequest('Pick a time in the future.');
-      stmts.push(db.prepare(`UPDATE threads SET snoozed_until = ?, folder = 'inbox', updated_at = ? WHERE id IN ${inList}`).bind(opts.until, now, ...ids));
+      stmts.push(db.prepare(`UPDATE threads SET snoozed_until = ?, folder = 'inbox', folder_id = NULL, updated_at = ? WHERE id IN ${inList}`).bind(opts.until, now, ...ids));
       break;
     case 'unsnooze':
       stmts.push(db.prepare(`UPDATE threads SET snoozed_until = NULL, updated_at = ? WHERE id IN ${inList}`).bind(now, ...ids));

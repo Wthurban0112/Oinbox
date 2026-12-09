@@ -64,6 +64,7 @@ export function useThreadActions() {
     } finally {
       qc.invalidateQueries({ queryKey: ['threads'] });
       qc.invalidateQueries({ queryKey: ['mailboxes'] });
+      qc.invalidateQueries({ queryKey: ['folders'] });
       for (const id of ids) qc.invalidateQueries({ queryKey: ['thread', id] });
     }
   };
@@ -87,14 +88,16 @@ export function useViewAction() {
     const loaded = (qc.getQueryData<InfiniteData<Page>>(['threads', mailbox, view, ''])?.pages ?? []).flatMap((p) => p.threads.map((t) => t.id));
     optimistic(qc, loaded, action, opts);
     const label = view.startsWith('label-') ? Number(view.slice(6)) : undefined;
+    const folder = view.startsWith('folder-') ? view.slice(7) : undefined;
     let done = 0;
     let cursor: string | null = null;
     try {
       do {
         const r: { count: number; nextCursor: string | null } = await post('/threads/actions/view', {
           mailbox: mailbox === 'all' ? 'all' : Number(mailbox),
-          view: label ? 'label' : view,
+          view: label ? 'label' : folder ? 'folder' : view,
           label,
+          folder,
           cursor,
           action,
           ...opts,
@@ -110,6 +113,7 @@ export function useViewAction() {
       qc.invalidateQueries({ queryKey: ['threads'] });
       qc.invalidateQueries({ queryKey: ['threads-count'] });
       qc.invalidateQueries({ queryKey: ['mailboxes'] });
+      qc.invalidateQueries({ queryKey: ['folders'] });
       qc.invalidateQueries({ queryKey: ['thread'] });
     }
   };

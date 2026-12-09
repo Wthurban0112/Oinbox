@@ -12,6 +12,8 @@ import { labelChip } from './labels';
 import { PickTimeDialog } from './PickTimeDialog';
 import { useThreadActions, useThreads, type Action, type ActionOpts, type BulkProgress } from './data';
 import { BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
+import { MoveToFolderMenu } from '../../../folders/web/MoveToFolderMenu';
+import { useCustomFolders } from '../../../folders/web/useFolders';
 
 const OPERATORS: [string, string][] = [
   ['from:', 'Sender name or address'],
@@ -89,6 +91,10 @@ export function ThreadList({
   const own = useMemo(() => ownAddresses(mailboxes), [mailboxes]);
   const mailboxById = useMemo(() => new Map(mailboxes.map((m) => [m.id, m] as const)), [mailboxes]);
   const labelsById = useMemo(() => new Map(mailboxes.flatMap((m) => m.labels.map((l) => [l.id, l] as const))), [mailboxes]);
+  const { data: customFolders = [] } = useCustomFolders();
+  const foldersById = useMemo(() => new Map(customFolders.map((f) => [f.id, f] as const)), [customFolders]);
+  // Only show color-coded business pill badges in cross-business views where multiple domains are mixed.
+  const showBrandBadge = mailbox === 'all' && mailboxes.length > 1;
   const sentinel = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
 
@@ -136,8 +142,16 @@ export function ThreadList({
     setSelected(n);
   };
   const allSelected = allMatching || (list.length > 0 && list.every((t) => selected.has(t.id)));
-  const title = view.startsWith('label-') ? (labelsById.get(Number(view.slice(6)))?.name ?? 'Label') : (VIEW_LABELS[view] ?? view);
-  const mailboxName = mailbox === 'all' ? (mailboxes.length > 1 ? 'All Businesses' : '') : (mailboxes.find((m) => String(m.id) === mailbox)?.brandLabel?.trim() || mailboxes.find((m) => String(m.id) === mailbox)?.address || '');
+  const title = view.startsWith('label-')
+    ? (labelsById.get(Number(view.slice(6)))?.name ?? 'Label')
+    : view.startsWith('folder-')
+      ? (foldersById.get(view.slice(7))?.name ?? 'Folder')
+      : (VIEW_LABELS[view] ?? view);
+  const selectedMailbox = mailbox === 'all' ? null : (mailboxes.find((m) => String(m.id) === mailbox) ?? null);
+  const mailboxName =
+    mailbox === 'all'
+      ? (mailboxes.length > 1 ? 'All Businesses' : '')
+      : (selectedMailbox ? resolveBrandIdentity(selectedMailbox).label : '');
   const heading = view === 'search' ? `Results for “${query}”` : unreadOnly ? `${title} · Unread` : title;
   // The whole view can be selected once everything loaded is ticked and more remains on the server.
   const offerAll = allSelected && !!q.hasNextPage && view !== 'search' && view !== 'scheduled';
@@ -281,6 +295,23 @@ export function ThreadList({
           <IconButton label="Report spam" shortcut="!" onClick={() => bulk('spam', {}, 'Marked as spam')} icon={<OctagonAlert />} className="h-7 w-7" />
           <IconButton label="Mark read" onClick={() => bulk('read')} icon={<MailOpen />} className="h-7 w-7" />
           <IconButton label="Mark unread" onClick={() => bulk('unread')} icon={<Mail />} className="h-7 w-7" />
+          {!allMatching && ids.length > 0 && (() => {
+            const selectedThreads = list.filter((t) => selected.has(t.id));
+            const uniqueMailboxes = [...new Set(selectedThreads.map((t) => t.mailboxId))];
+            const singleBoxId = uniqueMailboxes.length === 1 ? uniqueMailboxes[0] : (selectedMailbox?.id ?? null);
+            const singleBox = singleBoxId ? mailboxById.get(singleBoxId) : undefined;
+            return (
+              <MoveToFolderMenu
+                compact
+                threadIds={ids}
+                mailboxId={singleBoxId}
+                mailboxLabel={singleBox ? resolveBrandIdentity(singleBox).label : undefined}
+                currentFolderId={view.startsWith('folder-') ? view.slice(7) : null}
+                inInbox={view === 'inbox'}
+                onMoved={() => setSelected(new Set())}
+              />
+            );
+          })()}
           {view !== 'inbox' && <IconButton label="Move to Inbox" onClick={() => bulk('inbox', {}, 'Moved to Inbox')} icon={<Inbox />} className="h-7 w-7" />}
           <Menu
             className="w-[250px]"
@@ -500,7 +531,7 @@ export function ThreadList({
                     </div>
                     <div className={cn('truncate text-[13.5px] leading-[19px] md:text-[13px]', unread ? 'font-semibold' : 'font-[450]', strong ? 'text-fg' : 'text-muted')}>{t.subject || '(no subject)'}</div>
                     <div className="flex min-w-0 items-center gap-[5px] text-[13px] leading-[19px]">
-                      {(() => {
+                      {showBrandBadge && (() => {
                         const mb = mailboxById.get(t.mailboxId);
                         if (!mb) return null;
                         const brand = resolveBrandIdentity(mb);

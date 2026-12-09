@@ -42,6 +42,7 @@ import { ingest } from '../services/inbound';
 import { senderLogoSvg, withSenderLogos } from '../services/sender-logos';
 import { sendSystemReply } from '../services/send';
 import { isValidAddress, normalizeAddress, singleLine } from '../mail/address';
+import { assertCustomFolder } from '../../folders/service';
 
 export const mail = new Hono<AppBindings>();
 
@@ -120,22 +121,34 @@ async function mailboxScope(c: Context<AppBindings>, param: string | undefined):
 }
 
 mail.get('/threads', async (c) => {
+  const user = currentUser(c);
   const mailboxIds = await mailboxScope(c, c.req.query('mailbox'));
-  const view = (c.req.query('view') ?? 'inbox') as Folder | 'label' | 'scheduled' | 'assigned';
-  if (![...FOLDERS, 'label', 'scheduled', 'assigned'].includes(view)) throw badRequest('Unknown view.');
+  const view = (c.req.query('view') ?? 'inbox') as Folder | 'label' | 'folder' | 'scheduled' | 'assigned';
+  if (![...FOLDERS, 'label', 'folder', 'scheduled', 'assigned'].includes(view)) throw badRequest('Unknown view.');
   const labelId = c.req.query('label') ? Number(c.req.query('label')) : undefined;
+  const folderId = c.req.query('folder')?.trim() || undefined;
+  if (view === 'folder') {
+    if (!folderId) throw badRequest('Missing folder.');
+    await assertCustomFolder(c.env.DB, user, folderId);
+  }
   const unreadOnly = c.req.query('unread') === '1';
-  return c.json(await listThreads(c.env.DB, { mailboxIds, view, labelId, unreadOnly, userId: currentUser(c).id, cursor: c.req.query('cursor') }));
+  return c.json(await listThreads(c.env.DB, { mailboxIds, view, labelId, folderId, unreadOnly, userId: user.id, cursor: c.req.query('cursor') }));
 });
 
 // How many conversations a whole view holds, for "Select all 1,240 conversations".
 mail.get('/threads/count', async (c) => {
+  const user = currentUser(c);
   const mailboxIds = await mailboxScope(c, c.req.query('mailbox'));
   const view = (c.req.query('view') ?? 'inbox') as ListParams['view'];
-  if (![...FOLDERS, 'label', 'assigned'].includes(view)) throw badRequest('Unknown view.');
+  if (![...FOLDERS, 'label', 'folder', 'assigned'].includes(view)) throw badRequest('Unknown view.');
   const labelId = c.req.query('label') ? Number(c.req.query('label')) : undefined;
+  const folderId = c.req.query('folder')?.trim() || undefined;
+  if (view === 'folder') {
+    if (!folderId) throw badRequest('Missing folder.');
+    await assertCustomFolder(c.env.DB, user, folderId);
+  }
   const unreadOnly = c.req.query('unread') === '1';
-  return c.json(await countView(c.env.DB, { mailboxIds, view, labelId, unreadOnly, userId: currentUser(c).id }));
+  return c.json(await countView(c.env.DB, { mailboxIds, view, labelId, folderId, unreadOnly, userId: user.id }));
 });
 
 mail.get('/threads/:id', async (c) => {
@@ -204,13 +217,19 @@ mail.post('/threads/actions', async (c) => {
 // the returned cursor until it is null. Walking the view by its sort order means threads the action
 // moves out of the view, and mail arriving meanwhile, never shift the remaining pages.
 mail.post('/threads/actions/view', async (c) => {
+  const user = currentUser(c);
   const input = await body(c, viewActionSchema);
+  if (input.view === 'folder') {
+    if (!input.folder) throw badRequest('Missing folder.');
+    await assertCustomFolder(c.env.DB, user, input.folder);
+  }
   const mailboxIds = await mailboxScope(c, String(input.mailbox));
   const { threads, nextCursor } = await viewThreadIds(c.env.DB, {
     mailboxIds,
     view: input.view,
     labelId: input.label,
-    userId: currentUser(c).id,
+    folderId: input.folder,
+    userId: user.id,
     cursor: input.cursor,
     limit: ACTION_CHUNK,
   });

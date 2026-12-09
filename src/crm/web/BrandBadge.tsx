@@ -46,7 +46,7 @@ export function BrandBadge({
     <span
       title={label}
       className={cn(
-        'inline-flex shrink-0 items-center gap-1 rounded-full border font-medium leading-none max-w-[140px]',
+        'inline-flex shrink-0 items-center gap-1 rounded-full border font-medium leading-none max-w-[180px]',
         size === 'xs' ? 'h-[18px] px-1.5 text-[10.5px]' : 'h-[22px] px-2 text-[11.5px]',
         className,
       )}
