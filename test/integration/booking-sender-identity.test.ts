@@ -169,7 +169,7 @@ describe('Booking Invite Sender Identity (Send as User vs. Send as Company)', ()
       durationMinutes: 30,
     });
 
-    // 1. Override to 'company' with custom prefix in send_link mode -> falls back to domain name 'example.com'
+    // 1. Override to 'company' with custom prefix in send_link mode -> strips TLD and capitalizes ('Example')
     const beforeLink = fakes.state.resend.emails.length;
     const linkRes = await admin.post('/api/booking/send-invite', {
       eventTypeId: ev.id,
@@ -181,8 +181,10 @@ describe('Booking Invite Sender Identity (Send as User vs. Send as Company)', ()
     expect(linkRes.sentCount).toBe(1);
     const linkEmails = fakes.state.resend.emails.slice(beforeLink);
     expect(linkEmails.length).toBe(1);
-    expect(String(linkEmails[0].from)).toContain('example.com');
-    expect(String(linkEmails[0].from)).toContain('scheduling+team@example.com');
+    expect(String(linkEmails[0].from)).toBe('Example <scheduling+team@example.com>');
+    // Email body copy keeps the actual host user's name (NOT the company name or domain)
+    expect(String(linkEmails[0].text)).toContain('Admin Person invited you to schedule "Project Sync"');
+    expect(String(linkEmails[0].html)).toContain('<strong>Admin Person</strong> invited you to schedule');
     const linkReplyTo = Array.isArray(linkEmails[0].reply_to) ? linkEmails[0].reply_to.join(',') : String(linkEmails[0].reply_to ?? '');
     expect(linkReplyTo).toContain('admin@example.com');
 
@@ -204,10 +206,11 @@ describe('Booking Invite Sender Identity (Send as User vs. Send as Company)', ()
     expect(bookNowRes.sentCount).toBe(1);
     const bookNowEmails = fakes.state.resend.emails.slice(beforeBookNow);
     expect(bookNowEmails.length).toBe(2);
-    expect(String(bookNowEmails[0].from)).toContain('booking+vip@example.com');
+    expect(String(bookNowEmails[0].from)).toBe('Example <booking+vip@example.com>');
+    expect(String(bookNowEmails[0].text)).toContain('with Admin Person is confirmed.');
 
     const bookNowIcs = unfoldIcs(await (await guest.request('GET', bookNowRes.booking.icsDownloadUrl)).text());
-    expect(bookNowIcs).toContain('ORGANIZER;CN="example.com":mailto:booking+vip@example.com');
+    expect(bookNowIcs).toContain('ORGANIZER;CN="Example":mailto:booking+vip@example.com');
     expect(bookNowIcs).toMatch(/ATTENDEE;[^:\r\n]*PARTSTAT=ACCEPTED[^:\r\n]*:mailto:admin@example\.com/);
 
     // 3. Switch Event Type default to 'company', then override back to 'user' on send_link
@@ -225,6 +228,7 @@ describe('Booking Invite Sender Identity (Send as User vs. Send as Company)', ()
     const userOverrideEmails = fakes.state.resend.emails.slice(beforeUserOverride);
     expect(userOverrideEmails.length).toBe(1);
     expect(String(userOverrideEmails[0].from)).toContain('admin@example.com');
+    expect(String(userOverrideEmails[0].text)).toContain('Admin Person invited you to schedule "Project Sync"');
     expect(userOverrideEmails[0].reply_to).toBeUndefined();
   });
 });
