@@ -231,4 +231,108 @@ describe('Booking Invite Sender Identity (Send as User vs. Send as Company)', ()
     expect(String(userOverrideEmails[0].text)).toContain('Admin Person invited you to schedule "Project Sync"');
     expect(userOverrideEmails[0].reply_to).toBeUndefined();
   });
+
+  it('uses the specific mailbox display_name before parent user.name (ignoring generic defaults like master)', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    await ensureBookingTables(env.DB);
+
+    // Rename parent admin account to generic "master"
+    await env.DB.prepare("UPDATE users SET name = 'master' WHERE email = 'admin@example.com'").run();
+
+    // Create mailbox fpowell@example.com with display_name "Frank Powell" and attach admin as member
+    const frankMb = await admin.post('/api/admin/mailboxes', {
+      localPart: 'fpowell',
+      domainId,
+      displayName: 'Frank Powell',
+      kind: 'shared',
+    });
+    const adminUser = await env.DB.prepare("SELECT id FROM users WHERE email = 'admin@example.com'").first<{ id: number }>();
+    await env.DB.prepare('INSERT OR IGNORE INTO mailbox_members (mailbox_id, user_id, can_send) VALUES (?, ?, 1)')
+      .bind(frankMb.id, adminUser!.id)
+      .run();
+
+    // Create a second mailbox with empty display_name to verify generic "master" fallback skips to local-part
+    const salesMb = await admin.post('/api/admin/mailboxes', {
+      localPart: 'sales',
+      domainId,
+      displayName: '',
+      kind: 'shared',
+    });
+    await env.DB.prepare('INSERT OR IGNORE INTO mailbox_members (mailbox_id, user_id, can_send) VALUES (?, ?, 1)')
+      .bind(salesMb.id, adminUser!.id)
+      .run();
+
+    await admin.put('/api/booking/availability', {
+      timezone: 'UTC',
+      days: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
+        dayOfWeek: d,
+        startTime: '09:00',
+        endTime: '17:00',
+        isEnabled: true,
+      })),
+    });
+
+    const frankEv = await admin.post('/api/booking/event-types', {
+      mailboxId: frankMb.id,
+      title: 'Site Estimate',
+      slug: 'site-estimate',
+      durationMinutes: 30,
+      senderMode: 'company',
+      companySenderPrefix: 'booking+invite',
+    });
+
+    // 1. Send link as company -> From uses clean company name, body uses mailbox display_name "Frank Powell" (NOT "master")
+    const beforeFrank = fakes.state.resend.emails.length;
+    await admin.post('/api/booking/send-invite', {
+      eventTypeId: frankEv.id,
+      mode: 'send_link',
+      recipients: ['prospect@client.test'],
+    });
+    const frankEmails = fakes.state.resend.emails.slice(beforeFrank);
+    expect(frankEmails.length).toBe(1);
+    expect(String(frankEmails[0].from)).toBe('Example <booking+invite@example.com>');
+    expect(String(frankEmails[0].text)).toContain('Frank Powell invited you to schedule "Site Estimate"');
+    expect(String(frankEmails[0].html)).toContain('<strong>Frank Powell</strong> invited you to schedule');
+    expect(String(frankEmails[0].text)).not.toContain('master invited you');
+    const frankReplyTo = Array.isArray(frankEmails[0].reply_to) ? frankEmails[0].reply_to.join(',') : String(frankEmails[0].reply_to ?? '');
+    expect(frankReplyTo).toContain('fpowell@example.com');
+
+    // 2. Book now as company -> confirmation body also uses "Frank Powell"
+    const day = nextWeekdayDate(4);
+    const guest = new Client();
+    const { slots } = await guest.get(
+      `/api/public/book/${encodeURIComponent(frankEv.username)}/${encodeURIComponent(frankEv.slug)}/slots?from=${day}&to=${day}`,
+    );
+    const beforeBook = fakes.state.resend.emails.length;
+    await admin.post('/api/booking/send-invite', {
+      eventTypeId: frankEv.id,
+      mode: 'book_now',
+      recipients: ['owner@client.test'],
+      startIso: slots[0].startIso,
+    });
+    const bookEmails = fakes.state.resend.emails.slice(beforeBook);
+    expect(String(bookEmails[0].from)).toBe('Example <booking+invite@example.com>');
+    expect(String(bookEmails[0].text)).toContain('with Frank Powell is confirmed.');
+
+    // 3. Mailbox with empty display_name owned by "master" -> skips generic "master" and uses mailbox local-part "sales"
+    const salesEv = await admin.post('/api/booking/event-types', {
+      mailboxId: salesMb.id,
+      title: 'Sales Call',
+      slug: 'sales-call',
+      durationMinutes: 30,
+      senderMode: 'company',
+    });
+    const beforeSales = fakes.state.resend.emails.length;
+    await admin.post('/api/booking/send-invite', {
+      eventTypeId: salesEv.id,
+      mode: 'send_link',
+      recipients: ['buyer@client.test'],
+    });
+    const salesEmails = fakes.state.resend.emails.slice(beforeSales);
+    expect(String(salesEmails[0].from)).toBe('Example <booking+invite@example.com>');
+    expect(String(salesEmails[0].text)).toContain('sales invited you to schedule "Sales Call"');
+    expect(String(salesEmails[0].text)).not.toContain('master invited you');
+  });
 });

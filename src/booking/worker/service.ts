@@ -116,16 +116,27 @@ function sanitizeCompanySenderPrefix(raw: string | null | undefined): string {
   return cleaned || DEFAULT_COMPANY_SENDER_PREFIX;
 }
 
+const GENERIC_ACCOUNT_NAMES = new Set(['master', 'admin', 'root', 'owner', 'system']);
+
 function formatHostBodyName(
-  userName: string | null | undefined,
   mailboxDisplayName: string | null | undefined,
+  userName: string | null | undefined,
   mailboxAddress: string,
 ): string {
-  const userTrim = (userName ?? '').trim();
-  if (userTrim && !userTrim.includes('@')) return userTrim;
+  // 1st priority: specific mailbox's display_name (e.g., "Frank Powell")
   const mbTrim = (mailboxDisplayName ?? '').trim();
   if (mbTrim && !mbTrim.includes('@')) return mbTrim;
-  const local = (userTrim || mbTrim || mailboxAddress).split('@')[0]?.trim();
+
+  // 2nd priority: parent user's name (ignoring generic admin defaults like "master" when mailbox local-part exists)
+  const local = mailboxAddress.split('@')[0]?.trim() || '';
+  const userTrim = (userName ?? '').trim();
+  if (userTrim && !userTrim.includes('@')) {
+    if (!GENERIC_ACCOUNT_NAMES.has(userTrim.toLowerCase()) || !local) {
+      return userTrim;
+    }
+  }
+
+  // 3rd priority: mailbox email local-part
   return local || mailboxAddress;
 }
 
@@ -778,6 +789,7 @@ export async function deleteEventType(env: Env, user: SessionUser, id: number): 
 
 interface ResolvedPublicEvent extends EventTypeRow {
   mailbox_address: string;
+  mailbox_display_name?: string | null;
   mailbox_brand_label?: string | null;
   host_name: string;
   user_name?: string | null;
@@ -789,7 +801,7 @@ async function resolvePublicEvent(db: D1Database, username: string, slug: string
   const targetSlug = slug.toLowerCase().trim();
   const candidates = await all<ResolvedPublicEvent>(
     db,
-    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+    `SELECT et.*, m.address AS mailbox_address, m.display_name AS mailbox_display_name, m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
             u.name AS user_name, u.email AS user_email
        FROM booking_event_types et
@@ -1051,7 +1063,7 @@ async function createConfirmedBookingInternal(
   };
 
   const guestAttachments = [icsAttachment, ...staticAttachments];
-  const hostBodyName = formatHostBodyName(ev.user_name, ev.host_name, ev.mailbox_address);
+  const hostBodyName = formatHostBodyName(ev.mailbox_display_name, ev.user_name, ev.mailbox_address);
 
   const guestText = [
     `Hi ${guestName},`,
@@ -1573,7 +1585,7 @@ export async function sendHostBookingInvite(
   const settings = await loadSettings(db);
   const ev = await first<ResolvedPublicEvent>(
     db,
-    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+    `SELECT et.*, m.address AS mailbox_address, m.display_name AS mailbox_display_name, m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
             u.name AS user_name,
             u.email AS user_email
@@ -1643,7 +1655,7 @@ export async function sendHostBookingInvite(
     brandCompanyName: brand.companyName,
     brandHasCustomBrand: brand.hasCustomBrand,
   });
-  const inviterDisplayName = formatHostBodyName(ev.user_name, ev.host_name, ev.mailbox_address);
+  const inviterDisplayName = formatHostBodyName(ev.mailbox_display_name, ev.user_name, ev.mailbox_address);
   const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
   const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
   const personalNote = (input.message ?? '').trim().slice(0, 2000);
@@ -1787,7 +1799,7 @@ export async function resolvePublicEventByDomainSlug(
   const targetSlug = slug.trim().toLowerCase();
   const candidates = await all<ResolvedPublicEvent>(
     db,
-    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+    `SELECT et.*, m.address AS mailbox_address, m.display_name AS mailbox_display_name, m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
             u.name AS user_name,
             u.email AS user_email
