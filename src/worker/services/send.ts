@@ -607,6 +607,7 @@ export async function sendTransactionalEmail(
     to: Address[];
     cc?: Address[];
     bcc?: Address[];
+    replyTo?: Address | null;
     subject: string;
     text: string;
     html?: string | null;
@@ -621,6 +622,10 @@ export async function sendTransactionalEmail(
   const bcc = cleanList(input.bcc ?? []).filter((r) => !visibleAddrs.has(r.address));
   const recipients = [...to, ...cc, ...bcc];
   if (!recipients.length) return { sent: false, error: 'No valid recipients.' };
+
+  const cleanReplyTo = input.replyTo && isValidAddress(normalizeAddress(input.replyTo.address))
+    ? { name: input.replyTo.name ?? '', address: normalizeAddress(input.replyTo.address) }
+    : null;
 
   try {
     const suppressed = await all<{ address: string }>(
@@ -646,6 +651,7 @@ export async function sendTransactionalEmail(
       from: input.from,
       to: filteredTo,
       cc: filteredCc,
+      replyTo: cleanReplyTo,
       subject: input.subject,
       text: input.text,
       html: input.html ?? null,
@@ -661,6 +667,7 @@ export async function sendTransactionalEmail(
       to: filteredTo,
       cc: filteredCc,
       bcc: filteredBcc,
+      replyTo: cleanReplyTo,
       subject: input.subject,
       text: input.text,
       html: input.html ?? null,

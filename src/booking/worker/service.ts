@@ -14,6 +14,7 @@ import { escapeHtml } from '../../worker/mail/html';
 import { sendTransactionalEmail } from '../../worker/services/send';
 import {
   BOOKING_LOCATION_LABELS,
+  DEFAULT_COMPANY_SENDER_PREFIX,
   MAX_BOOKING_EVENT_ATTACHMENTS,
   MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
@@ -23,6 +24,7 @@ import {
   type BookingEventType,
   type BookingLocationType,
   type BookingRecord,
+  type BookingSenderMode,
   type PublicBookingDirectory,
   type PublicBookingEventInfo,
   type PublicCancelBookingInfo,
@@ -62,6 +64,8 @@ interface EventTypeRow {
   location_type: BookingLocationType;
   location_value: string;
   is_active: number;
+  sender_mode?: BookingSenderMode | null;
+  company_sender_prefix?: string | null;
   attachments_json?: string;
   linked_signature_template_id?: string | null;
   created_at: number;
@@ -86,11 +90,77 @@ interface BookingRow {
   guest_notes: string;
   guest_timezone: string;
   additional_guests?: string | null;
+  sender_mode?: BookingSenderMode | null;
+  company_sender_prefix?: string | null;
   start_time_utc: number;
   end_time_utc: number;
   status: 'confirmed' | 'cancelled';
   cancel_token: string;
   created_at: number;
+}
+
+function normalizeSenderMode(raw: string | null | undefined): BookingSenderMode {
+  return raw === 'company' ? 'company' : 'user';
+}
+
+function sanitizeCompanySenderPrefix(raw: string | null | undefined): string {
+  const cleaned = (raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/@.*$/, '')
+    .replace(/[^a-z0-9._+-]/g, '')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 64);
+  return cleaned || DEFAULT_COMPANY_SENDER_PREFIX;
+}
+
+interface ResolvedBookingSender {
+  senderMode: BookingSenderMode;
+  companySenderPrefix: string;
+  from: { name: string; address: string };
+  replyTo: { name: string; address: string } | null;
+  organizerName: string;
+  organizerEmail: string;
+  includeHostAsAttendee: boolean;
+}
+
+function resolveBookingSenderIdentity(opts: {
+  senderMode?: string | null;
+  companySenderPrefix?: string | null;
+  hostName: string;
+  mailboxAddress: string;
+  mailboxBrandLabel?: string | null;
+  brandCompanyName?: string | null;
+  brandHasCustomBrand?: boolean;
+}): ResolvedBookingSender {
+  const mode = normalizeSenderMode(opts.senderMode);
+  const prefix = sanitizeCompanySenderPrefix(opts.companySenderPrefix);
+  const domain = domainOf(opts.mailboxAddress);
+  if (mode === 'company' && domain) {
+    const companyAddress = `${prefix}@${domain}`;
+    const explicitBrand = (opts.mailboxBrandLabel ?? '').trim();
+    const fallbackBrand = opts.brandHasCustomBrand ? (opts.brandCompanyName ?? '').trim() : '';
+    const displayName = explicitBrand || fallbackBrand || domain;
+    return {
+      senderMode: 'company',
+      companySenderPrefix: prefix,
+      from: { name: displayName, address: companyAddress },
+      replyTo: { name: opts.hostName, address: opts.mailboxAddress },
+      organizerName: displayName,
+      organizerEmail: companyAddress,
+      includeHostAsAttendee: true,
+    };
+  }
+  return {
+    senderMode: 'user',
+    companySenderPrefix: prefix,
+    from: { name: opts.hostName, address: opts.mailboxAddress },
+    replyTo: null,
+    organizerName: opts.hostName,
+    organizerEmail: opts.mailboxAddress,
+    includeHostAsAttendee: false,
+  };
 }
 
 function parseAdditionalGuestsJson(raw: string | null | undefined): string[] {
@@ -364,9 +434,10 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
   const db = env.DB;
   const settings = await loadSettings(db);
   const username = usernameFromEmail(user.email);
-  const rows = await all<EventTypeRow & { mailbox_address: string; host_name: string }>(
+  const rows = await all<EventTypeRow & { mailbox_address: string; mailbox_brand_label: string | null; host_name: string }>(
     db,
-    `SELECT et.*, m.address AS mailbox_address, COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
+    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
        FROM booking_event_types et
        JOIN mailboxes m ON m.id = et.mailbox_id
        JOIN users u ON u.id = et.user_id
@@ -408,6 +479,7 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       userId: r.user_id,
       mailboxId: r.mailbox_id,
       mailboxAddress: r.mailbox_address,
+      mailboxBrandLabel: r.mailbox_brand_label?.trim() || null,
       hostName: r.host_name,
       username,
       slug: r.slug,
@@ -417,6 +489,8 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       locationType: r.location_type,
       locationValue: r.location_value,
       isActive: !!r.is_active,
+      senderMode: normalizeSenderMode(r.sender_mode),
+      companySenderPrefix: sanitizeCompanySenderPrefix(r.company_sender_prefix),
       attachments: parseAttachmentsJson(r.attachments_json),
       linkedSignatureTemplateId: linkedTitle ? linkedId : null,
       linkedSignatureTemplateTitle: linkedTitle,
@@ -446,6 +520,8 @@ export async function createEventType(
     locationType?: BookingLocationType;
     locationValue?: string;
     isActive?: boolean;
+    senderMode?: BookingSenderMode;
+    companySenderPrefix?: string;
     linkedSignatureTemplateId?: string | null;
   },
 ): Promise<BookingEventType> {
@@ -465,6 +541,8 @@ export async function createEventType(
   const durationMinutes = Math.min(Math.max(Number(input.durationMinutes) || 30, 5), 480);
   const locationType: BookingLocationType =
     input.locationType === 'phone' || input.locationType === 'in_person' ? input.locationType : 'custom_link';
+  const senderMode = normalizeSenderMode(input.senderMode);
+  const companySenderPrefix = sanitizeCompanySenderPrefix(input.companySenderPrefix);
   const cleanDescription = await sanitizeBookingDescription(input.description);
   const linkedTemplateId = await resolveLinkedSignatureTemplateId(db, user.id, input.linkedSignatureTemplateId);
   const id = newId();
@@ -473,8 +551,8 @@ export async function createEventType(
   await run(
     db,
     `INSERT INTO booking_event_types
-      (id, user_id, mailbox_id, slug, title, description, duration_minutes, location_type, location_value, is_active, attachments_json, linked_signature_template_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+      (id, user_id, mailbox_id, slug, title, description, duration_minutes, location_type, location_value, is_active, sender_mode, company_sender_prefix, attachments_json, linked_signature_template_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
     id,
     user.id,
     mailboxId,
@@ -485,6 +563,8 @@ export async function createEventType(
     locationType,
     (input.locationValue ?? '').trim().slice(0, 500),
     input.isActive === false ? 0 : 1,
+    senderMode,
+    companySenderPrefix,
     linkedTemplateId,
     now,
   );
@@ -514,6 +594,8 @@ export async function updateEventType(
     locationType?: BookingLocationType;
     locationValue?: string;
     isActive?: boolean;
+    senderMode?: BookingSenderMode;
+    companySenderPrefix?: string;
     linkedSignatureTemplateId?: string | null;
   },
 ): Promise<BookingEventType> {
@@ -543,6 +625,11 @@ export async function updateEventType(
     patch.locationType === 'custom_link' || patch.locationType === 'phone' || patch.locationType === 'in_person'
       ? patch.locationType
       : existing.location_type;
+  const senderMode = patch.senderMode !== undefined ? normalizeSenderMode(patch.senderMode) : normalizeSenderMode(existing.sender_mode);
+  const companySenderPrefix =
+    patch.companySenderPrefix !== undefined
+      ? sanitizeCompanySenderPrefix(patch.companySenderPrefix)
+      : sanitizeCompanySenderPrefix(existing.company_sender_prefix);
   const cleanDescription = patch.description !== undefined ? await sanitizeBookingDescription(patch.description) : existing.description;
   const linkedTemplateId =
     patch.linkedSignatureTemplateId !== undefined
@@ -553,7 +640,7 @@ export async function updateEventType(
     db,
     `UPDATE booking_event_types
         SET mailbox_id = ?, slug = ?, title = ?, description = ?, duration_minutes = ?,
-            location_type = ?, location_value = ?, is_active = ?, linked_signature_template_id = ?
+            location_type = ?, location_value = ?, is_active = ?, sender_mode = ?, company_sender_prefix = ?, linked_signature_template_id = ?
       WHERE id = ? AND user_id = ?`,
     mailboxId,
     slug,
@@ -563,6 +650,8 @@ export async function updateEventType(
     locationType,
     patch.locationValue !== undefined ? patch.locationValue.trim().slice(0, 500) : existing.location_value,
     patch.isActive !== undefined ? (patch.isActive ? 1 : 0) : existing.is_active,
+    senderMode,
+    companySenderPrefix,
     linkedTemplateId,
     id,
     user.id,
@@ -674,6 +763,7 @@ export async function deleteEventType(env: Env, user: SessionUser, id: number): 
 
 interface ResolvedPublicEvent extends EventTypeRow {
   mailbox_address: string;
+  mailbox_brand_label?: string | null;
   host_name: string;
   user_email: string;
 }
@@ -683,7 +773,8 @@ async function resolvePublicEvent(db: D1Database, username: string, slug: string
   const targetSlug = slug.toLowerCase().trim();
   const candidates = await all<ResolvedPublicEvent>(
     db,
-    `SELECT et.*, m.address AS mailbox_address, COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name, u.email AS user_email
+    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name, u.email AS user_email
        FROM booking_event_types et
        JOIN mailboxes m ON m.id = et.mailbox_id
        JOIN users u ON u.id = et.user_id
@@ -780,6 +871,8 @@ async function createConfirmedBookingInternal(
     guestTimezone: string;
     guestNotes?: string;
     additionalGuests?: string[];
+    senderModeOverride?: BookingSenderMode;
+    companySenderPrefixOverride?: string;
     originUrl?: string;
   },
 ): Promise<{
@@ -802,6 +895,11 @@ async function createConfirmedBookingInternal(
     (addr) => addr !== guestEmail && addr !== hostNorm,
   );
 
+  const effectiveSenderMode = normalizeSenderMode(input.senderModeOverride ?? ev.sender_mode);
+  const effectiveCompanyPrefix = sanitizeCompanySenderPrefix(
+    input.companySenderPrefixOverride ?? ev.company_sender_prefix,
+  );
+
   const id = newId();
   const cancelToken = randomToken(24);
   const guestNotes = (input.guestNotes ?? '').trim().slice(0, 2000);
@@ -811,8 +909,8 @@ async function createConfirmedBookingInternal(
   await run(
     db,
     `INSERT INTO bookings
-      (id, event_type_id, user_id, guest_name, guest_email, guest_notes, guest_timezone, additional_guests, start_time_utc, end_time_utc, status, cancel_token, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`,
+      (id, event_type_id, user_id, guest_name, guest_email, guest_notes, guest_timezone, additional_guests, sender_mode, company_sender_prefix, start_time_utc, end_time_utc, status, cancel_token, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`,
     id,
     ev.id,
     ev.user_id,
@@ -821,6 +919,8 @@ async function createConfirmedBookingInternal(
     guestNotes,
     guestTz,
     JSON.stringify(additionalGuests),
+    effectiveSenderMode,
+    effectiveCompanyPrefix,
     input.startTimeUtc,
     input.endTimeUtc,
     cancelToken,
@@ -831,6 +931,15 @@ async function createConfirmedBookingInternal(
     appUrl: settings.appUrl,
     originUrl: input.originUrl,
     fallbackInstanceName: settings.instanceName,
+  });
+  const sender = resolveBookingSenderIdentity({
+    senderMode: effectiveSenderMode,
+    companySenderPrefix: effectiveCompanyPrefix,
+    hostName: ev.host_name,
+    mailboxAddress: ev.mailbox_address,
+    mailboxBrandLabel: ev.mailbox_brand_label,
+    brandCompanyName: brand.companyName,
+    brandHasCustomBrand: brand.hasCustomBrand,
   });
   const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
   const cancelUrl = publicCancelUrl(brand.publicBaseUrl ?? settings.appUrl, cancelToken);
@@ -883,6 +992,13 @@ async function createConfirmedBookingInternal(
     }
   }
 
+  const icsAdditionalAttendees: Array<{ name?: string; email: string; partstat?: 'ACCEPTED' | 'NEEDS-ACTION' | 'DECLINED' }> = [
+    ...(sender.includeHostAsAttendee
+      ? [{ name: ev.host_name, email: ev.mailbox_address, partstat: 'ACCEPTED' as const }]
+      : []),
+    ...additionalGuests.map((email) => ({ email })),
+  ];
+
   const ics = buildIcsInvite({
     uid: bookingUid(id, ev.mailbox_address),
     method: 'REQUEST',
@@ -904,11 +1020,11 @@ async function createConfirmedBookingInternal(
       .filter(Boolean)
       .join('\n'),
     location: locationDisplay,
-    organizerName: ev.host_name,
-    organizerEmail: ev.mailbox_address,
+    organizerName: sender.organizerName,
+    organizerEmail: sender.organizerEmail,
     attendeeName: guestName,
     attendeeEmail: guestEmail,
-    additionalAttendees: additionalGuests.map((email) => ({ email })),
+    additionalAttendees: icsAdditionalAttendees,
   });
 
   const icsAttachment = {
@@ -992,7 +1108,8 @@ async function createConfirmedBookingInternal(
       guestTargets.map(async (target) => {
         const res = await sendTransactionalEmail(env, {
           mailboxId: ev.mailbox_id,
-          from: { name: ev.host_name, address: ev.mailbox_address },
+          from: sender.from,
+          replyTo: sender.replyTo,
           to: [target],
           subject: `Confirmed: ${ev.title} (${friendlyGuest})`,
           text: guestText,
@@ -1004,7 +1121,8 @@ async function createConfirmedBookingInternal(
     ),
     sendTransactionalEmail(env, {
       mailboxId: ev.mailbox_id,
-      from: { name: ev.host_name, address: ev.mailbox_address },
+      from: sender.from,
+      replyTo: sender.replyTo,
       to: [{ name: ev.host_name, address: ev.mailbox_address }],
       subject: `New Booking: ${ev.title} with ${guestName}`,
       text: hostText,
@@ -1117,8 +1235,11 @@ interface JoinedBookingRow extends BookingRow {
   et_duration: number;
   et_location_type: BookingLocationType;
   et_location_value: string;
+  et_sender_mode?: BookingSenderMode | null;
+  et_company_sender_prefix?: string | null;
   mailbox_id: number;
   mailbox_address: string;
+  mailbox_brand_label?: string | null;
   host_name: string;
 }
 
@@ -1127,7 +1248,8 @@ async function loadBookingWithHostByToken(db: D1Database, cancelToken: string): 
     db,
     `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.description AS et_description, et.duration_minutes AS et_duration,
             et.location_type AS et_location_type, et.location_value AS et_location_value,
-            et.mailbox_id AS mailbox_id, m.address AS mailbox_address,
+            et.sender_mode AS et_sender_mode, et.company_sender_prefix AS et_company_sender_prefix,
+            et.mailbox_id AS mailbox_id, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
        FROM bookings b
        JOIN booking_event_types et ON et.id = b.event_type_id
@@ -1168,7 +1290,22 @@ export async function getBookingIcsByCancelToken(env: Env, cancelToken: string):
   const row = await loadBookingWithHostByToken(env.DB, cancelToken);
   if (!row) throw notFound('Booking invite not found.');
   const brand = await resolveDomainBrandForMailbox(env.DB, row.mailbox_id);
+  const sender = resolveBookingSenderIdentity({
+    senderMode: row.sender_mode ?? row.et_sender_mode,
+    companySenderPrefix: row.company_sender_prefix ?? row.et_company_sender_prefix,
+    hostName: row.host_name,
+    mailboxAddress: row.mailbox_address,
+    mailboxBrandLabel: row.mailbox_brand_label,
+    brandCompanyName: brand.companyName,
+    brandHasCustomBrand: brand.hasCustomBrand,
+  });
   const additionalGuests = parseAdditionalGuestsJson(row.additional_guests);
+  const icsAdditionalAttendees: Array<{ name?: string; email: string; partstat?: 'ACCEPTED' | 'NEEDS-ACTION' | 'DECLINED' }> = [
+    ...(sender.includeHostAsAttendee
+      ? [{ name: row.host_name, email: row.mailbox_address, partstat: 'ACCEPTED' as const }]
+      : []),
+    ...additionalGuests.map((email) => ({ email })),
+  ];
   const eventDescriptionPlain = descriptionHtmlToPlainText(row.et_description);
   const icsDescription = [
     eventDescriptionPlain,
@@ -1185,11 +1322,11 @@ export async function getBookingIcsByCancelToken(env: Env, cancelToken: string):
     summary: `${row.et_title} (${row.host_name} & ${row.guest_name})`,
     description: icsDescription,
     location: formatLocationDisplay(row.et_location_type, row.et_location_value),
-    organizerName: row.host_name,
-    organizerEmail: row.mailbox_address,
+    organizerName: sender.organizerName,
+    organizerEmail: sender.organizerEmail,
     attendeeName: row.guest_name,
     attendeeEmail: row.guest_email,
-    additionalAttendees: additionalGuests.map((email) => ({ email })),
+    additionalAttendees: icsAdditionalAttendees,
   });
   return { filename: 'invite.ics', ics };
 }
@@ -1203,8 +1340,23 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, o
     originUrl,
     fallbackInstanceName: settings.instanceName,
   });
+  const sender = resolveBookingSenderIdentity({
+    senderMode: row.sender_mode ?? row.et_sender_mode,
+    companySenderPrefix: row.company_sender_prefix ?? row.et_company_sender_prefix,
+    hostName: row.host_name,
+    mailboxAddress: row.mailbox_address,
+    mailboxBrandLabel: row.mailbox_brand_label,
+    brandCompanyName: brand.companyName,
+    brandHasCustomBrand: brand.hasCustomBrand,
+  });
 
   const additionalGuests = parseAdditionalGuestsJson(row.additional_guests);
+  const icsAdditionalAttendees: Array<{ name?: string; email: string; partstat?: 'ACCEPTED' | 'NEEDS-ACTION' | 'DECLINED' }> = [
+    ...(sender.includeHostAsAttendee
+      ? [{ name: row.host_name, email: row.mailbox_address, partstat: 'DECLINED' as const }]
+      : []),
+    ...additionalGuests.map((email) => ({ email })),
+  ];
   const locationDisplay = formatLocationDisplay(row.et_location_type, row.et_location_value);
   const friendlyTime = formatFriendlyRange(row.start_time_utc, row.end_time_utc, row.guest_timezone || 'UTC');
   const ics = buildIcsInvite({
@@ -1216,11 +1368,11 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, o
     summary: `${row.et_title} (${row.host_name} & ${row.guest_name})`,
     description: reason?.trim() ? `Cancelled: ${reason.trim()}` : 'This booking has been cancelled.',
     location: locationDisplay,
-    organizerName: row.host_name,
-    organizerEmail: row.mailbox_address,
+    organizerName: sender.organizerName,
+    organizerEmail: sender.organizerEmail,
     attendeeName: row.guest_name,
     attendeeEmail: row.guest_email,
-    additionalAttendees: additionalGuests.map((email) => ({ email })),
+    additionalAttendees: icsAdditionalAttendees,
   });
 
   const icsAttachment = {
@@ -1248,7 +1400,8 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, o
     ...guestRecipients.map((recip) =>
       sendTransactionalEmail(env, {
         mailboxId: row.mailbox_id,
-        from: { name: row.host_name, address: row.mailbox_address },
+        from: sender.from,
+        replyTo: sender.replyTo,
         to: [recip],
         subject: `Cancelled: ${row.et_title} (${friendlyTime})`,
         text,
@@ -1258,7 +1411,8 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, o
     ),
     sendTransactionalEmail(env, {
       mailboxId: row.mailbox_id,
-      from: { name: row.host_name, address: row.mailbox_address },
+      from: sender.from,
+      replyTo: sender.replyTo,
       to: [{ name: row.host_name, address: row.mailbox_address }],
       subject: `Cancelled: ${row.et_title} with ${row.guest_name}`,
       text,
@@ -1285,9 +1439,10 @@ export async function cancelBookingByToken(env: Env, cancelToken: string, reason
 export async function cancelBookingByHost(env: Env, user: SessionUser, bookingId: number, reason?: string, originUrl?: string): Promise<void> {
   const row = await first<JoinedBookingRow>(
     env.DB,
-    `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.duration_minutes AS et_duration,
+    `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.description AS et_description, et.duration_minutes AS et_duration,
             et.location_type AS et_location_type, et.location_value AS et_location_value,
-            et.mailbox_id AS mailbox_id, m.address AS mailbox_address,
+            et.sender_mode AS et_sender_mode, et.company_sender_prefix AS et_company_sender_prefix,
+            et.mailbox_id AS mailbox_id, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
        FROM bookings b
        JOIN booking_event_types et ON et.id = b.event_type_id
@@ -1357,6 +1512,8 @@ export async function listHostBookings(
     guestNotes: r.guest_notes,
     guestTimezone: r.guest_timezone,
     additionalGuests: parseAdditionalGuestsJson(r.additional_guests),
+    senderMode: normalizeSenderMode(r.sender_mode),
+    companySenderPrefix: sanitizeCompanySenderPrefix(r.company_sender_prefix),
     startTimeUtc: r.start_time_utc,
     endTimeUtc: r.end_time_utc,
     startIso: new Date(r.start_time_utc).toISOString(),
@@ -1383,6 +1540,8 @@ export async function sendHostBookingInvite(
     startIso?: string;
     guestTimezone?: string;
     guestNotes?: string;
+    senderMode?: BookingSenderMode;
+    companySenderPrefix?: string;
     originUrl?: string;
   },
 ): Promise<{
@@ -1396,7 +1555,7 @@ export async function sendHostBookingInvite(
   const settings = await loadSettings(db);
   const ev = await first<ResolvedPublicEvent>(
     db,
-    `SELECT et.*, m.address AS mailbox_address,
+    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
             u.email AS user_email
        FROM booking_event_types et
@@ -1436,6 +1595,8 @@ export async function sendHostBookingInvite(
       guestTimezone: guestTz,
       guestNotes: input.guestNotes ?? input.message ?? '',
       additionalGuests: extraGuests,
+      senderModeOverride: input.senderMode,
+      companySenderPrefixOverride: input.companySenderPrefix,
       originUrl: input.originUrl,
     });
 
@@ -1454,6 +1615,16 @@ export async function sendHostBookingInvite(
     originUrl: input.originUrl,
     fallbackInstanceName: settings.instanceName,
   });
+  const sender = resolveBookingSenderIdentity({
+    senderMode: input.senderMode ?? ev.sender_mode,
+    companySenderPrefix: input.companySenderPrefix ?? ev.company_sender_prefix,
+    hostName: ev.host_name,
+    mailboxAddress: ev.mailbox_address,
+    mailboxBrandLabel: ev.mailbox_brand_label,
+    brandCompanyName: brand.companyName,
+    brandHasCustomBrand: brand.hasCustomBrand,
+  });
+  const inviterDisplayName = sender.senderMode === 'company' ? sender.from.name : ev.host_name;
   const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
   const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
   const personalNote = (input.message ?? '').trim().slice(0, 2000);
@@ -1464,7 +1635,7 @@ export async function sendHostBookingInvite(
   const text = [
     `Hi,`,
     '',
-    `${ev.host_name} invited you to schedule "${ev.title}" (${ev.duration_minutes} min).`,
+    `${inviterDisplayName} invited you to schedule "${ev.title}" (${ev.duration_minutes} min).`,
     personalNote ? `\n${personalNote}` : '',
     eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
     '',
@@ -1477,7 +1648,7 @@ export async function sendHostBookingInvite(
   const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
     ${brandHeaderHtml}
     <p>Hi,</p>
-    <p><strong>${escapeHtml(ev.host_name)}</strong> invited you to schedule <strong>${escapeHtml(ev.title)}</strong> (${ev.duration_minutes} min).</p>
+    <p><strong>${escapeHtml(inviterDisplayName)}</strong> invited you to schedule <strong>${escapeHtml(ev.title)}</strong> (${ev.duration_minutes} min).</p>
     ${personalNote ? `<blockquote style="border-left:3px solid #d1d5db;margin:12px 0;padding:4px 12px;color:#374151">${escapeHtml(personalNote)}</blockquote>` : ''}
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
     <p><strong>Duration:</strong> ${ev.duration_minutes} minutes<br/><strong>Location:</strong> ${escapeHtml(locationDisplay)}</p>
@@ -1491,7 +1662,8 @@ export async function sendHostBookingInvite(
     recipients.map(async (email) => {
       const res = await sendTransactionalEmail(env, {
         mailboxId: ev.mailbox_id,
-        from: { name: ev.host_name, address: ev.mailbox_address },
+        from: sender.from,
+        replyTo: sender.replyTo,
         to: [{ name: '', address: email }],
         subject,
         text,
@@ -1596,7 +1768,7 @@ export async function resolvePublicEventByDomainSlug(
   const targetSlug = slug.trim().toLowerCase();
   const candidates = await all<ResolvedPublicEvent>(
     db,
-    `SELECT et.*, m.address AS mailbox_address,
+    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
             u.email AS user_email
        FROM booking_event_types et

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
+  Building2,
   Calendar,
   CalendarPlus,
   Clock,
@@ -34,6 +35,7 @@ import { ConfirmDialog, Dialog, useToast } from '../../web/components/ui/overlay
 import {
   BOOKING_LOCATION_LABELS,
   COMMON_TIMEZONES,
+  DEFAULT_COMPANY_SENDER_PREFIX,
   MAX_BOOKING_EVENT_ATTACHMENTS,
   MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
@@ -41,11 +43,13 @@ import {
   type BookingEventType,
   type BookingLocationType,
   type BookingRecord,
+  type BookingSenderMode,
   type UserAvailability,
 } from '../shared/types';
 import { DescriptionEditor } from './DescriptionEditor';
 import { descriptionToPlainPreview } from './descriptionHtml';
 import { SendBookingInviteDialog } from './SendBookingInviteDialog';
+import { SenderIdentityField } from './SenderIdentityField';
 
 const DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -231,8 +235,16 @@ export default function CalendarBookingPage() {
                     </span>
                   </div>
 
-                  {(et.attachments.length > 0 || et.linkedSignatureTemplateTitle) && (
+                  {(et.attachments.length > 0 || et.linkedSignatureTemplateTitle || et.senderMode === 'company') && (
                     <div className="flex flex-wrap gap-1.5">
+                      {et.senderMode === 'company' && (
+                        <Badge tone="primary">
+                          <span className="inline-flex items-center gap-1">
+                            <Building2 className="h-3 w-3" />
+                            Send as Company
+                          </span>
+                        </Badge>
+                      )}
                       {et.attachments.length > 0 && (
                         <Badge tone="neutral">
                           <span className="inline-flex items-center gap-1">
@@ -252,7 +264,11 @@ export default function CalendarBookingPage() {
                     </div>
                   )}
 
-                  <div className="text-[11.5px] text-faint">Invites sent from {et.mailboxAddress}</div>
+                  <div className="text-[11.5px] text-faint">
+                    {et.senderMode === 'company'
+                      ? `Invites sent as ${et.mailboxBrandLabel || et.mailboxAddress.split('@')[1] || 'Company'} (${et.companySenderPrefix}@${et.mailboxAddress.split('@')[1] || ''}) · replies to ${et.mailboxAddress}`
+                      : `Invites sent from ${et.mailboxAddress}`}
+                  </div>
 
                   <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
                     <Button
@@ -534,6 +550,8 @@ function EventTypeDialog({
   const [durationMinutes, setDurationMinutes] = useState(String(initial?.durationMinutes ?? 30));
   const [locationType, setLocationType] = useState<BookingLocationType>(initial?.locationType ?? 'custom_link');
   const [locationValue, setLocationValue] = useState(initial?.locationValue ?? '');
+  const [senderMode, setSenderMode] = useState<BookingSenderMode>(initial?.senderMode ?? 'user');
+  const [companySenderPrefix, setCompanySenderPrefix] = useState<string>(initial?.companySenderPrefix ?? DEFAULT_COMPANY_SENDER_PREFIX);
   const [linkedTemplateId, setLinkedTemplateId] = useState<string>(initial?.linkedSignatureTemplateId ?? '');
 
   // Stored attachments (Edit mode) + queued local Files (Create mode)
@@ -543,6 +561,8 @@ function EventTypeDialog({
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const selectedMailbox = mailboxes.find((m) => m.id === mailboxId) ?? mailboxes[0];
 
   const totalCount = attachments.length + queuedFiles.length;
   const totalBytes =
@@ -624,6 +644,8 @@ function EventTypeDialog({
         durationMinutes: Number(durationMinutes),
         locationType,
         locationValue,
+        senderMode,
+        companySenderPrefix: companySenderPrefix.trim() || DEFAULT_COMPANY_SENDER_PREFIX,
         linkedSignatureTemplateId: linkedTemplateId || null,
       };
       if (initial) {
@@ -698,6 +720,18 @@ function EventTypeDialog({
           <Field label="Location details">
             <Input value={locationValue} onChange={(e) => setLocationValue(e.target.value)} placeholder={locationPlaceholder} />
           </Field>
+
+          <SenderIdentityField
+            senderMode={senderMode}
+            onSenderModeChange={setSenderMode}
+            companySenderPrefix={companySenderPrefix}
+            onCompanySenderPrefixChange={setCompanySenderPrefix}
+            mailboxAddress={selectedMailbox?.address ?? initial?.mailboxAddress ?? ''}
+            hostName={selectedMailbox?.displayName || initial?.hostName || ''}
+            brandLabel={selectedMailbox?.brandLabel ?? initial?.mailboxBrandLabel ?? null}
+            className="sm:col-span-2"
+          />
+
           <Field
             label="Description (optional)"
             hint="Supports headings, font sizes, bold, italic, underline, lists, clickable links, or raw HTML."

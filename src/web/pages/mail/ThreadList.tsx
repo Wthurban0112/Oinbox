@@ -147,11 +147,14 @@ export function ThreadList({
     : view.startsWith('folder-')
       ? (foldersById.get(view.slice(7))?.name ?? 'Folder')
       : (VIEW_LABELS[view] ?? view);
-  const selectedMailbox = mailbox === 'all' ? null : (mailboxes.find((m) => String(m.id) === mailbox) ?? null);
-  const mailboxName =
+  const selectedMailbox =
     mailbox === 'all'
-      ? (mailboxes.length > 1 ? 'All Businesses' : '')
-      : (selectedMailbox ? resolveBrandIdentity(selectedMailbox).label : '');
+      ? (mailboxes.length === 1 ? mailboxes[0] : null)
+      : (mailboxes.find((m) => String(m.id) === mailbox) ?? null);
+  const mailboxName =
+    mailbox === 'all' && mailboxes.length > 1
+      ? 'All Businesses'
+      : (selectedMailbox?.address ?? '');
   const heading = view === 'search' ? `Results for “${query}”` : unreadOnly ? `${title} · Unread` : title;
   // The whole view can be selected once everything loaded is ticked and more remains on the server.
   const offerAll = allSelected && !!q.hasNextPage && view !== 'search' && view !== 'scheduled';
@@ -351,7 +354,10 @@ export function ThreadList({
         // One heading for both layouts: large on phones, a compact list header on desktop.
         <div className="flex shrink-0 items-baseline gap-2.5 px-[18px] pt-1.5 pb-2.5 md:h-10 md:items-center md:border-b md:border-border md:pt-0 md:pr-2.5 md:pb-0 md:pl-3.5">
           <Tick checked={false} onChange={(v) => v && setSelected(new Set(list.map((t) => t.id)))} label="Select all" className="max-md:hidden" />
-          <div className="min-w-0 flex-1 truncate text-xl font-semibold tracking-[-0.02em] md:text-[13px] md:tracking-normal">
+          <div
+            className="min-w-0 flex-1 truncate text-xl font-semibold tracking-[-0.02em] md:text-[13px] md:tracking-normal"
+            title={mailboxName ? `${heading} · ${mailboxName}` : heading}
+          >
             {heading}
             {mailboxName && <span className="text-[13px] font-normal tracking-normal text-faint max-md:ml-2 md:before:content-['_·_']">{mailboxName}</span>}
           </div>
@@ -371,11 +377,11 @@ export function ThreadList({
             </button>
           )}
           {(view === 'spam' || view === 'trash') && list.length > 0 && (
-            <Button size="xs" variant="ghost" className="hover:text-danger" onClick={() => setConfirmEmpty(true)}>
+            <Button size="xs" variant="ghost" className="shrink-0 hover:text-danger" onClick={() => setConfirmEmpty(true)}>
               Empty {view}
             </Button>
           )}
-          <IconButton label="Refresh" onClick={() => q.refetch()} icon={<RefreshCw className={cn(q.isFetching && 'animate-spin text-primary-text')} />} className="h-7 w-7 max-md:hidden" />
+          <IconButton label="Refresh" onClick={() => q.refetch()} icon={<RefreshCw className={cn(q.isFetching && 'animate-spin text-primary-text')} />} className="h-7 w-7 shrink-0 max-md:hidden" />
         </div>
       )}
 
