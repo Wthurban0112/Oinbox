@@ -36,6 +36,7 @@ export async function ensureEsignTables(db: D1Database): Promise<void> {
         signed_file_key TEXT,
         document_hash_sha256 TEXT,
         audit_log_json TEXT NOT NULL DEFAULT '[]',
+        bcc_emails TEXT,
         viewed_at INTEGER,
         completed_at INTEGER,
         created_at INTEGER NOT NULL
@@ -76,22 +77,41 @@ export async function ensureEsignTables(db: D1Database): Promise<void> {
 
   // Backfill new columns on existing live signature_templates tables if 0013 ran before 0014.
   const { results } = await db.prepare('PRAGMA table_info(signature_templates)').all<{ name: string }>();
-  if (!results?.length) return;
-  const cols = new Set(results.map((c) => c.name));
-  const alters: Array<[string, string]> = [
-    ['post_sign_attachment_key', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_key TEXT'],
-    ['post_sign_attachment_name', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_name TEXT'],
-    ['post_sign_attachment_content_type', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_content_type TEXT'],
-    [
-      'post_sign_delivery_mode',
-      "ALTER TABLE signature_templates ADD COLUMN post_sign_delivery_mode TEXT NOT NULL DEFAULT 'separate_attachment' CHECK (post_sign_delivery_mode IN ('separate_attachment', 'merge_into_pdf'))",
-    ],
-    ['post_sign_booking_url', 'ALTER TABLE signature_templates ADD COLUMN post_sign_booking_url TEXT'],
-    ['post_sign_message', "ALTER TABLE signature_templates ADD COLUMN post_sign_message TEXT NOT NULL DEFAULT ''"],
-  ];
-  for (const [col, sql] of alters) {
-    if (!cols.has(col)) {
-      await db.prepare(sql).run().catch(() => undefined);
+  if (results?.length) {
+    const cols = new Set(results.map((c) => c.name));
+    const alters: Array<[string, string]> = [
+      ['post_sign_attachment_key', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_key TEXT'],
+      ['post_sign_attachment_name', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_name TEXT'],
+      ['post_sign_attachment_content_type', 'ALTER TABLE signature_templates ADD COLUMN post_sign_attachment_content_type TEXT'],
+      [
+        'post_sign_delivery_mode',
+        "ALTER TABLE signature_templates ADD COLUMN post_sign_delivery_mode TEXT NOT NULL DEFAULT 'separate_attachment' CHECK (post_sign_delivery_mode IN ('separate_attachment', 'merge_into_pdf'))",
+      ],
+      ['post_sign_booking_url', 'ALTER TABLE signature_templates ADD COLUMN post_sign_booking_url TEXT'],
+      ['post_sign_message', "ALTER TABLE signature_templates ADD COLUMN post_sign_message TEXT NOT NULL DEFAULT ''"],
+    ];
+    for (const [col, sql] of alters) {
+      if (!cols.has(col)) {
+        await db.prepare(sql).run().catch(() => undefined);
+      }
+    }
+  }
+
+  // Backfill bcc_emails on existing live signature_requests tables.
+  const reqInfo = await db.prepare('PRAGMA table_info(signature_requests)').all<{ name: string }>();
+  if (reqInfo.results?.length) {
+    const reqCols = new Set(reqInfo.results.map((c) => c.name));
+    if (!reqCols.has('bcc_emails')) {
+      await db.prepare('ALTER TABLE signature_requests ADD COLUMN bcc_emails TEXT').run().catch(() => undefined);
+    }
+  }
+
+  // Backfill default_document_bcc on existing live mailboxes tables.
+  const mbInfo = await db.prepare('PRAGMA table_info(mailboxes)').all<{ name: string }>();
+  if (mbInfo.results?.length) {
+    const mbCols = new Set(mbInfo.results.map((c) => c.name));
+    if (!mbCols.has('default_document_bcc')) {
+      await db.prepare('ALTER TABLE mailboxes ADD COLUMN default_document_bcc TEXT').run().catch(() => undefined);
     }
   }
 }

@@ -23,13 +23,14 @@ import {
   type BookingEventType,
   type BookingLocationType,
   type BookingRecord,
+  type PublicBookingDirectory,
   type PublicBookingEventInfo,
   type PublicCancelBookingInfo,
   type UserAvailability,
 } from '../shared/types';
 import { descriptionHtmlToPlainText } from '../shared/description';
 import { logActivity } from '../../activity/logger';
-import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox, resolvePublicBaseUrlsForMailboxes } from '../../branding/service';
+import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
 import { createBookingLinkedSignatureRequest } from '../../esign/worker/service';
 import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
 import { buildIcsInvite } from './ics';
@@ -84,11 +85,51 @@ interface BookingRow {
   guest_email: string;
   guest_notes: string;
   guest_timezone: string;
+  additional_guests?: string | null;
   start_time_utc: number;
   end_time_utc: number;
   status: 'confirmed' | 'cancelled';
   cancel_token: string;
   created_at: number;
+}
+
+function parseAdditionalGuestsJson(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of arr) {
+      if (typeof item !== 'string') continue;
+      const addr = normalizeAddress(item);
+      if (!addr || !isValidAddress(addr) || seen.has(addr)) continue;
+      seen.add(addr);
+      out.push(addr);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function parseGuestEmailsStrict(inputs: string[], max = 10): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of inputs) {
+    for (const part of String(raw ?? '').split(/[,;\n]+/)) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const addr = normalizeAddress(cleaned);
+      if (!isValidAddress(addr)) throw badRequest(`Invalid guest email address: "${cleaned}"`);
+      if (!seen.has(addr)) {
+        seen.add(addr);
+        out.push(addr);
+        if (out.length > max) throw badRequest(`You can include at most ${max} guest email addresses.`);
+      }
+    }
+  }
+  return out;
 }
 
 export function usernameFromEmail(email: string): string {
@@ -133,10 +174,65 @@ function publicBookingPath(username: string, slug: string): string {
   return `/book/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`;
 }
 
-function publicBookingUrl(appUrl: string | null, username: string, slug: string): string {
-  const path = publicBookingPath(username, slug);
-  const base = (appUrl ?? '').replace(/\/+$/, '');
+async function loadExplicitPublicBaseUrls(db: D1Database, mailboxIds: number[]): Promise<Map<number, string>> {
+  const uniqueIds = [...new Set(mailboxIds.filter((id) => Number.isSafeInteger(id) && id > 0))];
+  const out = new Map<number, string>();
+  if (!uniqueIds.length) return out;
+  const qs = uniqueIds.map(() => '?').join(',');
+  const rows = await all<{ mailbox_id: number; public_base_url: string | null }>(
+    db,
+    `SELECT m.id AS mailbox_id, db.public_base_url
+       FROM mailboxes m
+       LEFT JOIN domain_branding db ON db.domain_id = m.domain_id
+      WHERE m.id IN (${qs})`,
+    ...uniqueIds,
+  ).catch(() => []);
+  for (const r of rows) {
+    if (r.public_base_url?.trim()) out.set(r.mailbox_id, r.public_base_url.trim().replace(/\/+$/, ''));
+  }
+  return out;
+}
+
+function formatEventBookingUrl(params: {
+  explicitBaseUrl: string;
+  mailboxAddress: string;
+  fallbackAppUrl: string | null;
+  username: string;
+  slug: string;
+}): string {
+  const cleanSlug = encodeURIComponent(params.slug);
+  const explicit = params.explicitBaseUrl.trim().replace(/\/+$/, '');
+  if (explicit) {
+    if (/^https?:\/\/bookings\./i.test(explicit)) {
+      return `${explicit}/${cleanSlug}`;
+    }
+    return `${explicit}${publicBookingPath(params.username, params.slug)}`;
+  }
+  const dom = domainOf(params.mailboxAddress);
+  if (dom && dom.includes('.')) {
+    return `https://bookings.${dom}/${cleanSlug}`;
+  }
+  const base = (params.fallbackAppUrl ?? '').replace(/\/+$/, '');
+  const path = publicBookingPath(params.username, params.slug);
   return base ? `${base}${path}` : path;
+}
+
+async function resolveBookingUrlForEvent(
+  db: D1Database,
+  mailboxId: number,
+  mailboxAddress: string,
+  username: string,
+  slug: string,
+  fallbackAppUrl: string | null,
+): Promise<string> {
+  const map = await loadExplicitPublicBaseUrls(db, [mailboxId]);
+  return formatEventBookingUrl({
+    explicitBaseUrl: map.get(mailboxId) ?? '',
+    mailboxAddress,
+    fallbackAppUrl,
+    username,
+    slug,
+  });
 }
 
 function publicCancelUrl(appUrl: string | null, cancelToken: string): string {
@@ -298,16 +394,15 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
   ]);
   const countMap = new Map(counts.map((c) => [c.event_type_id, c.cnt]));
   const templateTitleMap = new Map(templates.map((t) => [String(t.id), t.title]));
-  const baseUrlMap = await resolvePublicBaseUrlsForMailboxes(
+  const explicitBaseMap = await loadExplicitPublicBaseUrls(
     db,
     rows.map((r) => r.mailbox_id),
-    settings.appUrl,
   );
 
   return rows.map((r) => {
     const linkedId = r.linked_signature_template_id?.trim() || null;
     const linkedTitle = linkedId ? (templateTitleMap.get(linkedId) ?? null) : null;
-    const domainBaseUrl = baseUrlMap.get(r.mailbox_id) ?? settings.appUrl;
+    const explicitBase = explicitBaseMap.get(r.mailbox_id) ?? '';
     return {
       id: r.id,
       userId: r.user_id,
@@ -327,7 +422,13 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       linkedSignatureTemplateTitle: linkedTitle,
       upcomingCount: countMap.get(r.id) ?? 0,
       bookingPath: publicBookingPath(username, r.slug),
-      bookingUrl: publicBookingUrl(domainBaseUrl, username, r.slug),
+      bookingUrl: formatEventBookingUrl({
+        explicitBaseUrl: explicitBase,
+        mailboxAddress: r.mailbox_address,
+        fallbackAppUrl: settings.appUrl,
+        username,
+        slug: r.slug,
+      }),
       createdAt: r.created_at,
     };
   });
@@ -668,50 +769,50 @@ export async function getPublicSlots(
 
 // ── Booking Creation, .ics Email Delivery & Cancellation ─────────────────────────────────────
 
-export async function createPublicBooking(
+async function createConfirmedBookingInternal(
   env: Env,
-  username: string,
-  slug: string,
+  ev: ResolvedPublicEvent,
   input: {
-    startIso: string;
+    startTimeUtc: number;
+    endTimeUtc: number;
     guestName: string;
     guestEmail: string;
-    guestTimezone?: string;
+    guestTimezone: string;
     guestNotes?: string;
+    additionalGuests?: string[];
     originUrl?: string;
   },
-): Promise<BookingConfirmation> {
+): Promise<{
+  booking: BookingConfirmation;
+  sentCount: number;
+  failedRecipients: Array<{ email: string; error: string }>;
+}> {
   const db = env.DB;
   const settings = await loadSettings(db);
-  const ev = await resolvePublicEvent(db, username, slug);
+  const avail = await loadUserAvailabilityInternal(db, ev.user_id);
+  const hostTz = avail.timezone;
 
   const guestName = input.guestName.trim().slice(0, 120);
   const guestEmail = normalizeAddress(input.guestEmail);
   if (!guestName) throw badRequest('Please enter your name.');
   if (!isValidAddress(guestEmail)) throw badRequest('Please enter a valid email address.');
 
-  const startTimeUtc = Date.parse(input.startIso);
-  if (!Number.isFinite(startTimeUtc)) throw badRequest('Invalid start time.');
-
-  const avail = await loadUserAvailabilityInternal(db, ev.user_id);
-  const hostTz = avail.timezone;
-  const guestTz = input.guestTimezone && isValidTimezone(input.guestTimezone) ? input.guestTimezone : hostTz;
-  const slotDate = formatDateInTz(startTimeUtc, hostTz);
-
-  const { slots } = await computeOpenSlotsForEvent(db, ev, slotDate, slotDate, 0);
-  const matched = slots.find((s) => s.startTimeUtc === startTimeUtc);
-  if (!matched) throw conflict('That time slot is no longer available. Please choose another time.');
+  const hostNorm = normalizeAddress(ev.mailbox_address);
+  const additionalGuests = parseGuestEmailsStrict(input.additionalGuests ?? [], 10).filter(
+    (addr) => addr !== guestEmail && addr !== hostNorm,
+  );
 
   const id = newId();
   const cancelToken = randomToken(24);
   const guestNotes = (input.guestNotes ?? '').trim().slice(0, 2000);
+  const guestTz = input.guestTimezone && isValidTimezone(input.guestTimezone) ? input.guestTimezone : hostTz;
   const now = Date.now();
 
   await run(
     db,
     `INSERT INTO bookings
-      (id, event_type_id, user_id, guest_name, guest_email, guest_notes, guest_timezone, start_time_utc, end_time_utc, status, cancel_token, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`,
+      (id, event_type_id, user_id, guest_name, guest_email, guest_notes, guest_timezone, additional_guests, start_time_utc, end_time_utc, status, cancel_token, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`,
     id,
     ev.id,
     ev.user_id,
@@ -719,8 +820,9 @@ export async function createPublicBooking(
     guestEmail,
     guestNotes,
     guestTz,
-    matched.startTimeUtc,
-    matched.endTimeUtc,
+    JSON.stringify(additionalGuests),
+    input.startTimeUtc,
+    input.endTimeUtc,
     cancelToken,
     now,
   );
@@ -732,8 +834,8 @@ export async function createPublicBooking(
   });
   const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
   const cancelUrl = publicCancelUrl(brand.publicBaseUrl ?? settings.appUrl, cancelToken);
-  const friendlyGuest = formatFriendlyRange(matched.startTimeUtc, matched.endTimeUtc, guestTz);
-  const friendlyHost = formatFriendlyRange(matched.startTimeUtc, matched.endTimeUtc, hostTz);
+  const friendlyGuest = formatFriendlyRange(input.startTimeUtc, input.endTimeUtc, guestTz);
+  const friendlyHost = formatFriendlyRange(input.startTimeUtc, input.endTimeUtc, hostTz);
   const eventDescriptionPlain = descriptionHtmlToPlainText(ev.description);
   const eventDescriptionEmailHtml = await renderBookingDescriptionEmailHtml(ev.description);
 
@@ -785,8 +887,8 @@ export async function createPublicBooking(
     uid: bookingUid(id, ev.mailbox_address),
     method: 'REQUEST',
     sequence: 0,
-    startTimeUtc: matched.startTimeUtc,
-    endTimeUtc: matched.endTimeUtc,
+    startTimeUtc: input.startTimeUtc,
+    endTimeUtc: input.endTimeUtc,
     summary: `${ev.title} (${ev.host_name} & ${guestName})`,
     description: [
       `Event: ${ev.title}`,
@@ -794,6 +896,7 @@ export async function createPublicBooking(
       autoSignature ? `Review & Sign (${autoSignature.templateTitle}): ${autoSignature.signingUrl}` : '',
       `Host: ${ev.host_name} <${ev.mailbox_address}>`,
       `Guest: ${guestName} <${guestEmail}>`,
+      additionalGuests.length ? `Additional guests: ${additionalGuests.join(', ')}` : '',
       `Location: ${locationDisplay}`,
       guestNotes ? `Notes: ${guestNotes}` : '',
       `Cancel booking: ${cancelUrl}`,
@@ -805,6 +908,7 @@ export async function createPublicBooking(
     organizerEmail: ev.mailbox_address,
     attendeeName: guestName,
     attendeeEmail: guestEmail,
+    additionalAttendees: additionalGuests.map((email) => ({ email })),
   });
 
   const icsAttachment = {
@@ -823,6 +927,7 @@ export async function createPublicBooking(
     '',
     `When: ${friendlyGuest}`,
     `Where: ${locationDisplay}`,
+    additionalGuests.length ? `Guests: ${[guestEmail, ...additionalGuests].join(', ')}` : '',
     guestNotes ? `Notes: ${guestNotes}` : '',
     autoSignature ? `\nAction required — Review & Sign "${autoSignature.templateTitle}": ${autoSignature.signingUrl}` : '',
     '',
@@ -851,7 +956,7 @@ export async function createPublicBooking(
     <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(ev.host_name)} is confirmed.</p>
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
     ${signatureCalloutHtml}
-    <p><strong>When:</strong> ${escapeHtml(friendlyGuest)}<br/><strong>Where:</strong> ${escapeHtml(locationDisplay)}${guestNotes ? `<br/><strong>Notes:</strong> ${escapeHtml(guestNotes)}` : ''}</p>
+    <p><strong>When:</strong> ${escapeHtml(friendlyGuest)}<br/><strong>Where:</strong> ${escapeHtml(locationDisplay)}${additionalGuests.length ? `<br/><strong>Guests:</strong> ${escapeHtml([guestEmail, ...additionalGuests].join(', '))}` : ''}${guestNotes ? `<br/><strong>Notes:</strong> ${escapeHtml(guestNotes)}` : ''}</p>
     <p>${
       staticAttachments.length
         ? `A calendar invite (<code>invite.ics</code>) and ${staticAttachments.length === 1 ? `<code>${escapeHtml(staticAttachments[0].filename)}</code>` : `${staticAttachments.length} attached files`} are included with this email.`
@@ -864,6 +969,7 @@ export async function createPublicBooking(
     `New booking confirmed: ${ev.title}`,
     '',
     `Guest: ${guestName} <${guestEmail}>`,
+    additionalGuests.length ? `Additional guests: ${additionalGuests.join(', ')}` : '',
     `When: ${friendlyHost}`,
     `Where: ${locationDisplay}`,
     eventDescriptionPlain ? `Event details:\n${eventDescriptionPlain}` : '',
@@ -875,16 +981,27 @@ export async function createPublicBooking(
     .filter(Boolean)
     .join('\n');
 
-  const [guestSend] = await Promise.all([
-    sendTransactionalEmail(env, {
-      mailboxId: ev.mailbox_id,
-      from: { name: ev.host_name, address: ev.mailbox_address },
-      to: [{ name: guestName, address: guestEmail }],
-      subject: `Confirmed: ${ev.title} (${friendlyGuest})`,
-      text: guestText,
-      html: guestHtml,
-      attachments: guestAttachments,
-    }),
+  // Send confirmation + .ics to primary guest, every additional guest, and host mailbox.
+  const guestTargets: Array<{ name: string; address: string }> = [
+    { name: guestName, address: guestEmail },
+    ...additionalGuests.map((address) => ({ name: '', address })),
+  ];
+
+  const [guestSendResults] = await Promise.all([
+    Promise.all(
+      guestTargets.map(async (target) => {
+        const res = await sendTransactionalEmail(env, {
+          mailboxId: ev.mailbox_id,
+          from: { name: ev.host_name, address: ev.mailbox_address },
+          to: [target],
+          subject: `Confirmed: ${ev.title} (${friendlyGuest})`,
+          text: guestText,
+          html: guestHtml,
+          attachments: guestAttachments,
+        });
+        return { email: target.address, sent: res.sent, error: res.error };
+      }),
+    ),
     sendTransactionalEmail(env, {
       mailboxId: ev.mailbox_id,
       from: { name: ev.host_name, address: ev.mailbox_address },
@@ -895,16 +1012,21 @@ export async function createPublicBooking(
     }),
   ]);
 
+  const sentCount = guestSendResults.filter((r) => r.sent).length;
+  const failedRecipients = guestSendResults
+    .filter((r) => !r.sent)
+    .map((r) => ({ email: r.email, error: r.error || 'Sending provider rejected or skipped delivery.' }));
+
   await logActivity(db, {
     userId: ev.user_id,
     mailboxId: ev.mailbox_id,
     eventType: 'booking.created',
     title: `New Booking: ${ev.title} with ${guestName}`,
-    description: `${friendlyHost} · ${guestEmail}`,
+    description: `${friendlyHost} · ${guestEmail}${additionalGuests.length ? ` (+${additionalGuests.length} guest${additionalGuests.length === 1 ? '' : 's'})` : ''}`,
     actionUrl: '/calendar?tab=bookings',
   });
 
-  return {
+  const booking: BookingConfirmation = {
     id,
     eventTypeTitle: ev.title,
     hostName: ev.host_name,
@@ -913,20 +1035,79 @@ export async function createPublicBooking(
     guestEmail,
     guestTimezone: guestTz,
     guestNotes,
+    additionalGuests,
     locationType: ev.location_type,
     locationValue: ev.location_value,
-    startTimeUtc: matched.startTimeUtc,
-    endTimeUtc: matched.endTimeUtc,
-    startIso: matched.startIso,
-    endIso: matched.endIso,
+    startTimeUtc: input.startTimeUtc,
+    endTimeUtc: input.endTimeUtc,
+    startIso: new Date(input.startTimeUtc).toISOString(),
+    endIso: new Date(input.endTimeUtc).toISOString(),
     status: 'confirmed',
     cancelToken,
     cancelUrl,
     icsDownloadUrl: `/api/public/book/ics/${cancelToken}`,
-    emailSent: guestSend.sent,
+    emailSent: sentCount > 0,
     attachedFilesCount: staticAttachments.length,
     signatureRequest: autoSignature,
   };
+
+  return { booking, sentCount, failedRecipients };
+}
+
+async function createPublicBookingForEvent(
+  env: Env,
+  ev: ResolvedPublicEvent,
+  input: {
+    startIso: string;
+    guestName: string;
+    guestEmail: string;
+    guestTimezone?: string;
+    guestNotes?: string;
+    additionalGuests?: string[];
+    originUrl?: string;
+  },
+): Promise<BookingConfirmation> {
+  const startTimeUtc = Date.parse(input.startIso);
+  if (!Number.isFinite(startTimeUtc)) throw badRequest('Invalid start time.');
+
+  const avail = await loadUserAvailabilityInternal(env.DB, ev.user_id);
+  const hostTz = avail.timezone;
+  const guestTz = input.guestTimezone && isValidTimezone(input.guestTimezone) ? input.guestTimezone : hostTz;
+  const slotDate = formatDateInTz(startTimeUtc, hostTz);
+
+  const { slots } = await computeOpenSlotsForEvent(env.DB, ev, slotDate, slotDate, 0);
+  const matched = slots.find((s) => s.startTimeUtc === startTimeUtc);
+  if (!matched) throw conflict('That time slot is no longer available. Please choose another time.');
+
+  const { booking } = await createConfirmedBookingInternal(env, ev, {
+    startTimeUtc: matched.startTimeUtc,
+    endTimeUtc: matched.endTimeUtc,
+    guestName: input.guestName,
+    guestEmail: input.guestEmail,
+    guestTimezone: guestTz,
+    guestNotes: input.guestNotes,
+    additionalGuests: input.additionalGuests,
+    originUrl: input.originUrl,
+  });
+  return booking;
+}
+
+export async function createPublicBooking(
+  env: Env,
+  username: string,
+  slug: string,
+  input: {
+    startIso: string;
+    guestName: string;
+    guestEmail: string;
+    guestTimezone?: string;
+    guestNotes?: string;
+    additionalGuests?: string[];
+    originUrl?: string;
+  },
+): Promise<BookingConfirmation> {
+  const ev = await resolvePublicEvent(env.DB, username, slug);
+  return createPublicBookingForEvent(env, ev, input);
 }
 
 interface JoinedBookingRow extends BookingRow {
@@ -987,6 +1168,7 @@ export async function getBookingIcsByCancelToken(env: Env, cancelToken: string):
   const row = await loadBookingWithHostByToken(env.DB, cancelToken);
   if (!row) throw notFound('Booking invite not found.');
   const brand = await resolveDomainBrandForMailbox(env.DB, row.mailbox_id);
+  const additionalGuests = parseAdditionalGuestsJson(row.additional_guests);
   const eventDescriptionPlain = descriptionHtmlToPlainText(row.et_description);
   const icsDescription = [
     eventDescriptionPlain,
@@ -1007,6 +1189,7 @@ export async function getBookingIcsByCancelToken(env: Env, cancelToken: string):
     organizerEmail: row.mailbox_address,
     attendeeName: row.guest_name,
     attendeeEmail: row.guest_email,
+    additionalAttendees: additionalGuests.map((email) => ({ email })),
   });
   return { filename: 'invite.ics', ics };
 }
@@ -1021,6 +1204,7 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, o
     fallbackInstanceName: settings.instanceName,
   });
 
+  const additionalGuests = parseAdditionalGuestsJson(row.additional_guests);
   const locationDisplay = formatLocationDisplay(row.et_location_type, row.et_location_value);
   const friendlyTime = formatFriendlyRange(row.start_time_utc, row.end_time_utc, row.guest_timezone || 'UTC');
   const ics = buildIcsInvite({
@@ -1036,6 +1220,7 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, o
     organizerEmail: row.mailbox_address,
     attendeeName: row.guest_name,
     attendeeEmail: row.guest_email,
+    additionalAttendees: additionalGuests.map((email) => ({ email })),
   });
 
   const icsAttachment = {
@@ -1051,16 +1236,26 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, o
     <p>The booking <strong>${escapeHtml(row.et_title)}</strong> scheduled for ${escapeHtml(friendlyTime)} has been cancelled.</p>
     ${reason?.trim() ? `<p><strong>Reason:</strong> ${escapeHtml(reason.trim())}</p>` : ''}
   </div>`;
+
+  const guestRecipients: Array<{ name: string; address: string }> = [
+    { name: row.guest_name, address: row.guest_email },
+    ...additionalGuests
+      .filter((addr) => addr !== normalizeAddress(row.guest_email) && addr !== normalizeAddress(row.mailbox_address))
+      .map((address) => ({ name: '', address })),
+  ];
+
   await Promise.all([
-    sendTransactionalEmail(env, {
-      mailboxId: row.mailbox_id,
-      from: { name: row.host_name, address: row.mailbox_address },
-      to: [{ name: row.guest_name, address: row.guest_email }],
-      subject: `Cancelled: ${row.et_title} (${friendlyTime})`,
-      text,
-      html: guestCancelHtml,
-      attachments: [icsAttachment],
-    }),
+    ...guestRecipients.map((recip) =>
+      sendTransactionalEmail(env, {
+        mailboxId: row.mailbox_id,
+        from: { name: row.host_name, address: row.mailbox_address },
+        to: [recip],
+        subject: `Cancelled: ${row.et_title} (${friendlyTime})`,
+        text,
+        html: guestCancelHtml,
+        attachments: [icsAttachment],
+      }),
+    ),
     sendTransactionalEmail(env, {
       mailboxId: row.mailbox_id,
       from: { name: row.host_name, address: row.mailbox_address },
@@ -1161,6 +1356,7 @@ export async function listHostBookings(
     guestEmail: r.guest_email,
     guestNotes: r.guest_notes,
     guestTimezone: r.guest_timezone,
+    additionalGuests: parseAdditionalGuestsJson(r.additional_guests),
     startTimeUtc: r.start_time_utc,
     endTimeUtc: r.end_time_utc,
     startIso: new Date(r.start_time_utc).toISOString(),
@@ -1171,6 +1367,319 @@ export async function listHostBookings(
     icsDownloadUrl: `/api/public/book/ics/${r.cancel_token}`,
     createdAt: r.created_at,
   }));
+}
+
+// ── Host "Send Booking / Invite" to Multiple Recipients ──────────────────────────────────────
+
+export async function sendHostBookingInvite(
+  env: Env,
+  user: SessionUser,
+  input: {
+    eventTypeId: number;
+    mode: 'send_link' | 'book_now';
+    recipients: string[];
+    subject?: string;
+    message?: string;
+    startIso?: string;
+    guestTimezone?: string;
+    guestNotes?: string;
+    originUrl?: string;
+  },
+): Promise<{
+  mode: 'send_link' | 'book_now';
+  bookingUrl: string;
+  sentCount: number;
+  failedRecipients: Array<{ email: string; error: string }>;
+  booking?: BookingConfirmation;
+}> {
+  const db = env.DB;
+  const settings = await loadSettings(db);
+  const ev = await first<ResolvedPublicEvent>(
+    db,
+    `SELECT et.*, m.address AS mailbox_address,
+            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
+            u.email AS user_email
+       FROM booking_event_types et
+       JOIN mailboxes m ON m.id = et.mailbox_id
+       JOIN users u ON u.id = et.user_id
+      WHERE et.id = ? AND et.user_id = ?`,
+    input.eventTypeId,
+    user.id,
+  );
+  if (!ev) throw notFound('Event type not found.');
+  const perm = await assertMailbox(db, user, ev.mailbox_id);
+  if (!perm.canSend) throw badRequest('You do not have permission to send from this mailbox.');
+
+  const recipients = parseGuestEmailsStrict(input.recipients, 20);
+  if (!recipients.length) throw badRequest('Enter at least one valid recipient email address.');
+
+  const username = usernameFromEmail(ev.user_email);
+  const bookingUrl = await resolveBookingUrlForEvent(db, ev.mailbox_id, ev.mailbox_address, username, ev.slug, settings.appUrl);
+
+  if (input.mode === 'book_now') {
+    if (!input.startIso) throw badRequest('Please choose a date and time for the confirmed invite.');
+    const startTimeUtc = Date.parse(input.startIso);
+    if (!Number.isFinite(startTimeUtc)) throw badRequest('Invalid start date/time.');
+    const endTimeUtc = startTimeUtc + ev.duration_minutes * 60_000;
+    const avail = await loadUserAvailabilityInternal(db, ev.user_id);
+    const guestTz = input.guestTimezone && isValidTimezone(input.guestTimezone) ? input.guestTimezone : avail.timezone;
+
+    const primaryEmail = recipients[0];
+    const primaryName = primaryEmail.split('@')[0]?.replace(/[._-]+/g, ' ') || primaryEmail;
+    const extraGuests = recipients.slice(1);
+
+    const { booking, sentCount, failedRecipients } = await createConfirmedBookingInternal(env, ev, {
+      startTimeUtc,
+      endTimeUtc,
+      guestName: primaryName,
+      guestEmail: primaryEmail,
+      guestTimezone: guestTz,
+      guestNotes: input.guestNotes ?? input.message ?? '',
+      additionalGuests: extraGuests,
+      originUrl: input.originUrl,
+    });
+
+    return {
+      mode: 'book_now',
+      bookingUrl,
+      sentCount,
+      failedRecipients,
+      booking,
+    };
+  }
+
+  // Mode: 'send_link' — send a cleanly formatted invitation with clickable bookings.<domain> link to every recipient.
+  const brand = await resolveDomainBrandForMailbox(db, ev.mailbox_id, {
+    appUrl: settings.appUrl,
+    originUrl: input.originUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
+  const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
+  const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
+  const personalNote = (input.message ?? '').trim().slice(0, 2000);
+  const eventDescriptionPlain = descriptionHtmlToPlainText(ev.description);
+  const eventDescriptionEmailHtml = await renderBookingDescriptionEmailHtml(ev.description);
+  const subject = (input.subject ?? '').trim().slice(0, 160) || `Book a time: ${ev.title} (${ev.duration_minutes} min)`;
+
+  const text = [
+    `Hi,`,
+    '',
+    `${ev.host_name} invited you to schedule "${ev.title}" (${ev.duration_minutes} min).`,
+    personalNote ? `\n${personalNote}` : '',
+    eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
+    '',
+    `Location: ${locationDisplay}`,
+    `Choose a time here: ${bookingUrl}`,
+  ]
+    .filter((line, i, arr) => line !== '' || arr[i - 1] !== '')
+    .join('\n');
+
+  const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+    ${brandHeaderHtml}
+    <p>Hi,</p>
+    <p><strong>${escapeHtml(ev.host_name)}</strong> invited you to schedule <strong>${escapeHtml(ev.title)}</strong> (${ev.duration_minutes} min).</p>
+    ${personalNote ? `<blockquote style="border-left:3px solid #d1d5db;margin:12px 0;padding:4px 12px;color:#374151">${escapeHtml(personalNote)}</blockquote>` : ''}
+    ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
+    <p><strong>Duration:</strong> ${ev.duration_minutes} minutes<br/><strong>Location:</strong> ${escapeHtml(locationDisplay)}</p>
+    <p style="margin:18px 0">
+      <a href="${escapeHtml(bookingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#4f46e5;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px">Book a Time</a>
+    </p>
+    <p style="font-size:12px;color:#555;word-break:break-all">Or open: <a href="${escapeHtml(bookingUrl)}" style="color:#4f46e5">${escapeHtml(bookingUrl)}</a></p>
+  </div>`;
+
+  const results = await Promise.all(
+    recipients.map(async (email) => {
+      const res = await sendTransactionalEmail(env, {
+        mailboxId: ev.mailbox_id,
+        from: { name: ev.host_name, address: ev.mailbox_address },
+        to: [{ name: '', address: email }],
+        subject,
+        text,
+        html,
+      });
+      return { email, sent: res.sent, error: res.error };
+    }),
+  );
+
+  const sentCount = results.filter((r) => r.sent).length;
+  const failedRecipients = results
+    .filter((r) => !r.sent)
+    .map((r) => ({ email: r.email, error: r.error || 'Sending provider rejected or skipped delivery.' }));
+
+  await logActivity(db, {
+    userId: user.id,
+    mailboxId: ev.mailbox_id,
+    eventType: 'booking.created',
+    title: `Booking Link Sent: ${ev.title}`,
+    description: `Sent to ${sentCount}/${recipients.length} recipient${recipients.length === 1 ? '' : 's'} (${recipients.slice(0, 3).join(', ')}${recipients.length > 3 ? '…' : ''})`,
+    actionUrl: '/calendar',
+  });
+
+  return { mode: 'send_link', bookingUrl, sentCount, failedRecipients };
+}
+
+// ── Custom bookings.<domain> Subdomain Directory & Domain-Slug Resolvers ─────────────────────
+
+export async function getPublicBookingDirectory(env: Env, domainName: string): Promise<PublicBookingDirectory> {
+  const cleanDomain = domainName.trim().toLowerCase();
+  if (!cleanDomain) throw notFound('Booking portal not found.');
+  const settings = await loadSettings(env.DB);
+
+  const domainRow = await first<{ id: number; name: string }>(
+    env.DB,
+    'SELECT id, name FROM domains WHERE LOWER(name) = LOWER(?)',
+    cleanDomain,
+  );
+  if (!domainRow) throw notFound(`No booking portal configured for ${cleanDomain}.`);
+
+  const rows = await all<ResolvedPublicEvent & { brand_label?: string | null }>(
+    env.DB,
+    `SELECT et.*, m.address AS mailbox_address, m.brand_label,
+            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
+            u.email AS user_email
+       FROM booking_event_types et
+       JOIN mailboxes m ON m.id = et.mailbox_id
+       JOIN users u ON u.id = et.user_id
+      WHERE m.domain_id = ? AND et.is_active = 1 AND u.status = 'active'
+      ORDER BY et.created_at DESC`,
+    domainRow.id,
+  );
+
+  let brandName = domainRow.name;
+  let brandLogoUrl: string | null = null;
+  if (rows.length > 0) {
+    const brand = await resolveDomainBrandForMailbox(env.DB, rows[0].mailbox_id, {
+      appUrl: settings.appUrl,
+      fallbackInstanceName: domainRow.name,
+    });
+    brandName = brand.companyName;
+    brandLogoUrl = brand.logoPath;
+  } else {
+    const anyBox = await first<{ id: number }>(env.DB, 'SELECT id FROM mailboxes WHERE domain_id = ? LIMIT 1', domainRow.id);
+    if (anyBox) {
+      const brand = await resolveDomainBrandForMailbox(env.DB, anyBox.id, {
+        appUrl: settings.appUrl,
+        fallbackInstanceName: domainRow.name,
+      });
+      brandName = brand.companyName;
+      brandLogoUrl = brand.logoPath;
+    }
+  }
+
+  return {
+    domainName: domainRow.name,
+    brandName,
+    brandLogoUrl,
+    instanceName: settings.instanceName,
+    eventTypes: rows.map((r) => ({
+      id: r.id,
+      username: usernameFromEmail(r.user_email),
+      slug: r.slug,
+      title: r.title,
+      description: r.description,
+      durationMinutes: r.duration_minutes,
+      locationType: r.location_type,
+      locationValue: r.location_value,
+      hostName: r.host_name,
+      bookingPath: `/${encodeURIComponent(r.slug)}`,
+    })),
+  };
+}
+
+export async function resolvePublicEventByDomainSlug(
+  db: D1Database,
+  domainName: string,
+  slug: string,
+  username?: string,
+): Promise<ResolvedPublicEvent> {
+  const cleanDomain = domainName.trim().toLowerCase();
+  const targetSlug = slug.trim().toLowerCase();
+  const candidates = await all<ResolvedPublicEvent>(
+    db,
+    `SELECT et.*, m.address AS mailbox_address,
+            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
+            u.email AS user_email
+       FROM booking_event_types et
+       JOIN mailboxes m ON m.id = et.mailbox_id
+       JOIN domains d ON d.id = m.domain_id
+       JOIN users u ON u.id = et.user_id
+      WHERE LOWER(d.name) = LOWER(?) AND et.slug = ? AND et.is_active = 1 AND u.status = 'active'
+      ORDER BY et.created_at ASC`,
+    cleanDomain,
+    targetSlug,
+  );
+  if (!candidates.length) throw notFound('Booking page not found.');
+  if (username?.trim()) {
+    const targetUser = username.trim().toLowerCase();
+    const matched = candidates.find((c) => usernameFromEmail(c.user_email) === targetUser);
+    if (!matched) throw notFound('Booking page not found.');
+    return matched;
+  }
+  return candidates[0];
+}
+
+export async function getPublicEventTypeByDomainSlug(
+  env: Env,
+  domainName: string,
+  slug: string,
+  username?: string,
+): Promise<PublicBookingEventInfo> {
+  const settings = await loadSettings(env.DB);
+  const ev = await resolvePublicEventByDomainSlug(env.DB, domainName, slug, username);
+  const avail = await loadUserAvailabilityInternal(env.DB, ev.user_id);
+  const brand = await resolveDomainBrandForMailbox(env.DB, ev.mailbox_id, {
+    appUrl: settings.appUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
+  return {
+    id: ev.id,
+    username: usernameFromEmail(ev.user_email),
+    slug: ev.slug,
+    title: ev.title,
+    description: ev.description,
+    durationMinutes: ev.duration_minutes,
+    locationType: ev.location_type,
+    locationValue: ev.location_value,
+    hostName: ev.host_name,
+    hostEmail: ev.mailbox_address,
+    hostTimezone: avail.timezone,
+    enabledDays: avail.days.filter((d) => d.isEnabled).map((d) => d.dayOfWeek),
+    instanceName: settings.instanceName,
+    brandName: brand.companyName,
+    brandLogoUrl: brand.logoPath,
+  };
+}
+
+export async function getPublicSlotsByDomainSlug(
+  env: Env,
+  domainName: string,
+  slug: string,
+  fromDate: string,
+  toDate: string,
+  username?: string,
+): Promise<AvailableSlot[]> {
+  const ev = await resolvePublicEventByDomainSlug(env.DB, domainName, slug, username);
+  const { slots } = await computeOpenSlotsForEvent(env.DB, ev, fromDate, toDate);
+  return slots;
+}
+
+export async function createPublicBookingByDomainSlug(
+  env: Env,
+  domainName: string,
+  slug: string,
+  input: {
+    startIso: string;
+    guestName: string;
+    guestEmail: string;
+    guestTimezone?: string;
+    guestNotes?: string;
+    additionalGuests?: string[];
+    originUrl?: string;
+  },
+  username?: string,
+): Promise<BookingConfirmation> {
+  const ev = await resolvePublicEventByDomainSlug(env.DB, domainName, slug, username);
+  return createPublicBookingForEvent(env, ev, input);
 }
 
 // ── AI Assistant Helpers (strictly scoped to logged-in user_id) ──────────────────────────────
@@ -1184,6 +1693,7 @@ export async function getUpcomingBookingsForAi(env: Env, user: SessionUser, limi
       eventTypeTitle: b.eventTypeTitle,
       guestName: b.guestName,
       guestEmail: b.guestEmail,
+      additionalGuests: b.additionalGuests,
       guestNotes: b.guestNotes,
       location: formatLocationDisplay(b.locationType, b.locationValue),
       startIso: b.startIso,

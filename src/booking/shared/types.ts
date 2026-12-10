@@ -87,6 +87,7 @@ export interface BookingRecord {
   guestEmail: string;
   guestNotes: string;
   guestTimezone: string;
+  additionalGuests: string[];
   startTimeUtc: number;
   endTimeUtc: number;
   startIso: string;
@@ -124,6 +125,25 @@ export interface PublicBookingEventInfo {
   brandLogoUrl?: string | null;
 }
 
+export interface PublicBookingDirectory {
+  domainName: string;
+  brandName: string;
+  brandLogoUrl: string | null;
+  instanceName: string;
+  eventTypes: Array<{
+    id: number;
+    username: string;
+    slug: string;
+    title: string;
+    description: string;
+    durationMinutes: number;
+    locationType: BookingLocationType;
+    locationValue: string;
+    hostName: string;
+    bookingPath: string;
+  }>;
+}
+
 export interface BookingConfirmation {
   id: number;
   eventTypeTitle: string;
@@ -133,6 +153,7 @@ export interface BookingConfirmation {
   guestEmail: string;
   guestTimezone: string;
   guestNotes: string;
+  additionalGuests: string[];
   locationType: BookingLocationType;
   locationValue: string;
   startTimeUtc: number;

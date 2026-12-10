@@ -606,6 +606,7 @@ export async function sendTransactionalEmail(
     from: Address;
     to: Address[];
     cc?: Address[];
+    bcc?: Address[];
     subject: string;
     text: string;
     html?: string | null;
@@ -616,7 +617,9 @@ export async function sendTransactionalEmail(
   const db = env.DB;
   const to = cleanList(input.to);
   const cc = cleanList(input.cc ?? []);
-  const recipients = [...to, ...cc];
+  const visibleAddrs = new Set([...to, ...cc].map((r) => r.address));
+  const bcc = cleanList(input.bcc ?? []).filter((r) => !visibleAddrs.has(r.address));
+  const recipients = [...to, ...cc, ...bcc];
   if (!recipients.length) return { sent: false, error: 'No valid recipients.' };
 
   try {
@@ -628,7 +631,8 @@ export async function sendTransactionalEmail(
     const blocked = new Set(suppressed.map((s) => s.address));
     const filteredTo = to.filter((r) => !blocked.has(r.address));
     const filteredCc = cc.filter((r) => !blocked.has(r.address));
-    if (!filteredTo.length && !filteredCc.length) return { sent: false, error: 'Recipients are suppressed.' };
+    const filteredBcc = bcc.filter((r) => !blocked.has(r.address));
+    if (!filteredTo.length && !filteredCc.length && !filteredBcc.length) return { sent: false, error: 'Recipients are suppressed.' };
 
     const candidates = await providerCandidates(db, domainOf(input.from.address));
     const now = Date.now();
@@ -656,7 +660,7 @@ export async function sendTransactionalEmail(
       from: input.from,
       to: filteredTo,
       cc: filteredCc,
-      bcc: [],
+      bcc: filteredBcc,
       subject: input.subject,
       text: input.text,
       html: input.html ?? null,
@@ -668,7 +672,7 @@ export async function sendTransactionalEmail(
       raw,
     };
 
-    const totalRecipients = filteredTo.length + filteredCc.length;
+    const totalRecipients = filteredTo.length + filteredCc.length + filteredBcc.length;
     let lastError = '';
     for (const p of candidates) {
       const room = remaining(await quotaUse(db, p));

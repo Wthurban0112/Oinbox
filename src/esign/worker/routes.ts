@@ -80,6 +80,7 @@ const createRequestSchema = z.object({
   signingOrder: z.enum(['recipient_first', 'sender_first']).optional(),
   sendEmail: z.boolean().optional(),
   message: z.string().max(2000).optional(),
+  bccEmails: z.string().max(1000).nullable().optional(),
 });
 
 esignRoutes.get('/esign/templates', async (c) => {
