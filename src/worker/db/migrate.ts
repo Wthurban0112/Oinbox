@@ -4,6 +4,7 @@ import { ensureActivityTables } from '../../activity/schema';
 import { ensureCrmTables } from '../../crm/schema';
 import { ensureKnowledgeTables } from '../../knowledge/schema';
 import { ensureFolderTables } from '../../folders/schema';
+import { ensureBrandingTables } from '../../branding/schema';
 
 // Applies the bundled D1 migrations from inside the Worker, so a deploy works whichever command
 // built it (the Deploy button's `npm run deploy`, the dashboard's plain `npx wrangler deploy`, or
@@ -34,6 +35,7 @@ export function ensureMigrated(db: D1Database): Promise<void> {
     .then(() => ensureCrmTables(db))
     .then(() => ensureKnowledgeTables(db))
     .then(() => ensureFolderTables(db))
+    .then(() => ensureBrandingTables(db))
     .then(
       () => undefined,
       (e) => {

@@ -285,13 +285,13 @@ export default function ContractsEsignPage() {
                           </Button>
                         )}
                         {r.signers.map((s) =>
-                          s.signingPath ? (
+                          s.signingPath || s.signingUrl ? (
                             <Button
                               key={s.id}
                               size="xs"
                               icon={<Copy className="h-3.5 w-3.5" />}
                               onClick={() => {
-                                void copyText(absoluteUrl(s.signingPath!));
+                                void copyText(absoluteUrl(s.signingUrl || s.signingPath!));
                                 toast.success(`Copied ${s.role === 'sender' ? 'countersigner' : 'recipient'} signing link`);
                               }}
                             >
@@ -300,7 +300,12 @@ export default function ContractsEsignPage() {
                           ) : null,
                         )}
                         <a
-                          href={r.signers.find((s) => s.status === 'pending' || s.status === 'viewed')?.signingPath ?? r.signingPath}
+                          href={
+                            r.signers.find((s) => s.status === 'pending' || s.status === 'viewed')?.signingUrl ??
+                            r.signers.find((s) => s.status === 'pending' || s.status === 'viewed')?.signingPath ??
+                            r.signingUrl ??
+                            r.signingPath
+                          }
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-xs font-medium text-fg shadow-card hover:border-border-strong"
@@ -463,7 +468,7 @@ export default function ContractsEsignPage() {
               setTab('requests');
               refresh();
               const activeSigner = req.signers.find((s) => s.status === 'pending') ?? req.signers[0];
-              void copyText(absoluteUrl(activeSigner?.signingPath ?? req.signingPath));
+              void copyText(absoluteUrl(activeSigner?.signingUrl || activeSigner?.signingPath || req.signingUrl || req.signingPath));
               if (requestedEmail && !emailed) {
                 setDeliveryWarning({
                   requestId: req.id,

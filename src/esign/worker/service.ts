@@ -32,6 +32,12 @@ import type {
 import { generateStarterNdaPdf, sealPdfWithFieldsAndCertificate, type SealSignerSummary } from './pdf';
 import { deletePdfFile, getPdfFile, putPdfFile, storageKindOf } from './storage';
 import { logActivity } from '../../activity/logger';
+import {
+  renderBrandedEmailHeaderHtml,
+  resolveDomainBrandForMailbox,
+  resolvePublicBaseUrlForMailbox,
+  resolvePublicBaseUrlsForMailboxes,
+} from '../../branding/service';
 
 interface TemplateRow {
   id: number;
@@ -226,11 +232,15 @@ export async function createTemplate(
     if (!isPdfBytes(bytes)) throw badRequest('Uploaded file must be a valid PDF (%PDF- header missing).');
     pdfBytes = bytes;
   } else {
+    const brand = await resolveDomainBrandForMailbox(env.DB, mailbox.id);
     const starter = await generateStarterNdaPdf({
       title,
       senderName: mailbox.displayName,
       senderEmail: mailbox.address,
       governingLaw: input.governingLaw,
+      brandName: brand.hasCustomBrand ? brand.companyName : null,
+      brandLogoBytes: brand.logoBytes,
+      brandLogoMime: brand.logoMime,
     });
     pdfBytes = starter.bytes;
     if (!initialFields.length) initialFields = starter.defaultFields;
@@ -537,7 +547,12 @@ export async function listRequests(env: Env, user: SessionUser, limit = 100): Pr
     list.push(s);
     byReq.set(s.request_id, list);
   }
-  return rows.map((r) => toRequestSummary(r, byReq.get(r.id) ?? [], settings.appUrl));
+  const baseUrlMap = await resolvePublicBaseUrlsForMailboxes(
+    env.DB,
+    rows.map((r) => r.mailbox_id),
+    settings.appUrl,
+  );
+  return rows.map((r) => toRequestSummary(r, byReq.get(r.id) ?? [], baseUrlMap.get(r.mailbox_id) ?? settings.appUrl));
 }
 
 export async function getRequest(env: Env, user: SessionUser, id: number): Promise<SignatureRequest> {
@@ -549,7 +564,8 @@ export async function getRequest(env: Env, user: SessionUser, id: number): Promi
     'SELECT * FROM signature_request_signers WHERE request_id = ? ORDER BY signing_order ASC',
     row.id,
   );
-  return toRequestSummary(row, signers, settings.appUrl);
+  const baseUrl = await resolvePublicBaseUrlForMailbox(env.DB, row.mailbox_id, settings.appUrl);
+  return toRequestSummary(row, signers, baseUrl);
 }
 
 async function emailSigningInvitation(
@@ -565,8 +581,17 @@ async function emailSigningInvitation(
     note?: string;
     isCountersign?: boolean;
     priorSignerName?: string;
+    originUrl?: string;
   },
 ): Promise<{ sent: boolean; error?: string }> {
+  const settings = await loadSettings(env.DB);
+  const brand = await resolveDomainBrandForMailbox(env.DB, params.mailboxId, {
+    appUrl: settings.appUrl,
+    originUrl: params.originUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
+  const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
+
   const subject = params.isCountersign
     ? `Countersignature requested: ${params.title}`
     : `Signature requested: ${params.title}`;
@@ -586,6 +611,7 @@ async function emailSigningInvitation(
     .join('\n');
 
   const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+    ${brandHeaderHtml}
     <p>Hi ${escapeHtml(params.signerName)},</p>
     <p>${escapeHtml(intro)}</p>
     ${params.note ? `<blockquote style="border-left:3px solid #d1d5db;margin:12px 0;padding:4px 12px;color:#374151">${escapeHtml(params.note)}</blockquote>` : ''}
@@ -619,6 +645,7 @@ export async function createRequest(
     message?: string;
     ipAddress?: string;
     userAgent?: string;
+    originUrl?: string;
   },
 ): Promise<{ request: SignatureRequest; emailSent: boolean; emailError?: string }> {
   const db = env.DB;
@@ -697,6 +724,7 @@ export async function createRequest(
       ? { name: countersignerName, email: countersignerEmail, token: senderToken }
       : { name: signerName, email: signerEmail, token: recipientToken };
 
+    const baseUrl = await resolvePublicBaseUrlForMailbox(db, mailbox.id, settings.appUrl, input.originUrl);
     const sendRes = await emailSigningInvitation(env, {
       mailboxId: mailbox.id,
       senderName: mailbox.displayName,
@@ -704,8 +732,9 @@ export async function createRequest(
       signerName: firstSigner.name,
       signerEmail: firstSigner.email,
       title: tpl.title,
-      signUrl: publicSignUrl(settings.appUrl, firstSigner.token),
+      signUrl: publicSignUrl(baseUrl, firstSigner.token),
       note: input.message?.trim() || undefined,
+      originUrl: input.originUrl,
     });
     emailSent = sendRes.sent;
     emailError = sendRes.error;
@@ -740,7 +769,7 @@ export async function resendRequestEmail(
   env: Env,
   user: SessionUser,
   id: number,
-  meta: { ipAddress?: string; userAgent?: string } = {},
+  meta: { ipAddress?: string; userAgent?: string; originUrl?: string } = {},
 ): Promise<{ request: SignatureRequest; emailSent: boolean; emailError?: string; recipientEmail: string }> {
   const db = env.DB;
   const settings = await loadSettings(db);
@@ -762,6 +791,7 @@ export async function resendRequestEmail(
   }
 
   const priorSigned = effectiveSigners.find((s) => s.status === 'signed');
+  const baseUrl = await resolvePublicBaseUrlForMailbox(db, row.mailbox_id, settings.appUrl, meta.originUrl);
   const sendRes = await emailSigningInvitation(env, {
     mailboxId: row.mailbox_id,
     senderName: row.sender_name,
@@ -769,9 +799,10 @@ export async function resendRequestEmail(
     signerName: activeSigner.signer_name,
     signerEmail: activeSigner.signer_email,
     title: row.template_title,
-    signUrl: publicSignUrl(settings.appUrl, activeSigner.signing_token),
+    signUrl: publicSignUrl(baseUrl, activeSigner.signing_token),
     isCountersign: activeSigner.signing_order > 1,
     priorSignerName: priorSigned?.signer_name,
+    originUrl: meta.originUrl,
   });
 
   const auditLog = parseJson<AuditLogEntry[]>(row.audit_log_json, []);
@@ -871,12 +902,13 @@ export async function createBookingLinkedSignatureRequest(
       .bind(newId(), id, signerName, signerEmail, recipientToken, now),
   ]);
 
+  const baseUrl = await resolvePublicBaseUrlForMailbox(db, params.mailboxId, settings.appUrl);
   return {
     id,
     templateTitle: tpl.title,
     signingToken: recipientToken,
     signingPath: publicSignPath(recipientToken),
-    signingUrl: publicSignUrl(settings.appUrl, recipientToken),
+    signingUrl: publicSignUrl(baseUrl, recipientToken),
   };
 }
 
@@ -1001,6 +1033,11 @@ export async function getPublicSigningRequest(
     mappedSigners.some((s) => s.status === 'signed') &&
     mappedSigners.some((s) => s.status !== 'signed');
 
+  const brand = await resolveDomainBrandForMailbox(env.DB, req.mailbox_id, {
+    appUrl: settings.appUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
+
   return {
     id: req.id,
     templateTitle: req.template_title,
@@ -1029,7 +1066,9 @@ export async function getPublicSigningRequest(
     createdAt: req.created_at,
     pdfUrl: `/api/public/sign/${encodeURIComponent(signingToken)}/pdf`,
     instanceName: settings.instanceName,
-    postSignBookingUrl: resolveFullUrl(settings.appUrl, req.post_sign_booking_url),
+    brandName: brand.companyName,
+    brandLogoUrl: brand.logoPath,
+    postSignBookingUrl: resolveFullUrl(brand.publicBaseUrl ?? settings.appUrl, req.post_sign_booking_url),
     postSignMessage: req.post_sign_message ?? '',
     postSignAttachmentName: req.post_sign_attachment_name ?? null,
     postSignDeliveryMode: req.post_sign_delivery_mode === 'merge_into_pdf' ? 'merge_into_pdf' : 'separate_attachment',
@@ -1055,6 +1094,7 @@ export async function completePublicSigning(
     consentAccepted: boolean;
     ipAddress: string;
     userAgent: string;
+    originUrl?: string;
   },
 ): Promise<{
   id: number;
@@ -1129,7 +1169,8 @@ export async function completePublicSigning(
       "UPDATE signature_request_signers SET status = 'pending' WHERE id = ? AND status = 'waiting'",
       nextSigner.id,
     );
-    const nextUrl = publicSignUrl(settings.appUrl, nextSigner.signing_token);
+    const nextBaseUrl = await resolvePublicBaseUrlForMailbox(env.DB, req.mailbox_id, settings.appUrl, input.originUrl);
+    const nextUrl = publicSignUrl(nextBaseUrl, nextSigner.signing_token);
     const emailedNext = await emailSigningInvitation(env, {
       mailboxId: req.mailbox_id,
       senderName: req.sender_name,
@@ -1140,6 +1181,7 @@ export async function completePublicSigning(
       signUrl: nextUrl,
       isCountersign: true,
       priorSignerName: signerName,
+      originUrl: input.originUrl,
     });
     auditLog.push({
       event: 'countersign_requested',
@@ -1205,6 +1247,11 @@ export async function completePublicSigning(
   // ALL required parties have signed -> Finalize, merge optional post-sign PDF, seal SHA-256 Certificate, and deliver!
   const originalBytes = await getPdfFile(env, req.template_file_key);
   if (!originalBytes) throw notFound('Original PDF document could not be loaded.');
+  const brand = await resolveDomainBrandForMailbox(env.DB, req.mailbox_id, {
+    appUrl: settings.appUrl,
+    originUrl: input.originUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
 
   const allSubmissions: FieldSubmissionValue[] = [];
   const signerSummaries: SealSignerSummary[] = [];
@@ -1246,7 +1293,7 @@ export async function completePublicSigning(
   auditLog.push({
     event: 'completed',
     timestampUtc: new Date(completedAt).toISOString(),
-    actorName: 'OpenInbox Contracts & E-Sign',
+    actorName: brand.hasCustomBrand ? `${brand.companyName} E-Sign` : 'OpenInbox Contracts & E-Sign',
     actorEmail: req.mailbox_address,
     ipAddress: input.ipAddress,
     userAgent: input.userAgent.slice(0, 300),
@@ -1272,6 +1319,9 @@ export async function completePublicSigning(
     mergeAttachmentPdfBytes: mergePdfBytes,
     mergeAttachmentName: mergePdfBytes ? req.post_sign_attachment_name : null,
     separateAttachmentName: !mergePdfBytes && postAttachmentBytes ? req.post_sign_attachment_name : null,
+    brandName: brand.hasCustomBrand ? brand.companyName : null,
+    brandLogoBytes: brand.logoBytes,
+    brandLogoMime: brand.logoMime,
   });
 
   const signedFileKey = await putPdfFile(env, `esign/signed/${req.id}-sealed.pdf`, sealedBytes, 'application/pdf');
@@ -1306,7 +1356,7 @@ export async function completePublicSigning(
     });
   }
 
-  const bookingUrl = resolveFullUrl(settings.appUrl, req.post_sign_booking_url);
+  const bookingUrl = resolveFullUrl(brand.publicBaseUrl ?? settings.appUrl, req.post_sign_booking_url);
   const customMessage = (req.post_sign_message ?? '').trim();
   const completedIso = new Date(completedAt).toISOString();
   const partyList = signerSummaries.map((s) => `${s.signerName} <${s.signerEmail}>`).join(', ');
@@ -1328,7 +1378,9 @@ export async function completePublicSigning(
   if (customMessage) textLines.push('', customMessage);
   if (bookingUrl) textLines.push('', `Schedule your kickoff call: ${bookingUrl}`);
 
+  const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
   const htmlBody = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+    ${brandHeaderHtml}
     <p><strong>Completed: ${escapeHtml(req.template_title)}</strong> (${escapeHtml(documentId)})</p>
     <p style="font-size:13px;color:#374151">
       <strong>Signed by:</strong> ${escapeHtml(partyList)}<br/>

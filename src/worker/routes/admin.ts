@@ -86,6 +86,9 @@ import { R2S3Store, type R2Config } from '../storage/r2';
 import { detectWorker } from '../cloudflare/workers';
 import { activeAiStatus, DEFAULT_AI_MODEL } from '../services/ai';
 import { connectAiProvider, deleteAiProvider, listAiProviders, testAiProvider, updateAiProvider } from '../services/ai-providers';
+import { getDomainBrandingByDomainId, removeDomainLogo, upsertDomainBranding } from '../../branding/service';
+import { setupDirectDomainRoutes } from '../../branding/cloudflare';
+import { domainBrandingBodySchema } from '../../branding/routes';
 
 export const admin = new Hono<AppBindings>();
 
@@ -198,22 +201,33 @@ admin.get('/domains', async (c) => {
   );
   const counts = await all<{ domain_id: number; n: number }>(c.env.DB, 'SELECT domain_id, COUNT(*) AS n FROM addresses GROUP BY domain_id');
   const logos = new Map((await all<{ domain_id: number; updated_at: number }>(c.env.DB, 'SELECT domain_id, updated_at FROM sender_logos')).map((l) => [l.domain_id, l.updated_at]));
+  const brandingRows = await all<{ domain_id: number; company_name: string; public_base_url: string; has_logo: number; updated_at: number }>(
+    c.env.DB,
+    'SELECT domain_id, company_name, public_base_url, CASE WHEN logo_data IS NOT NULL AND logo_mime IS NOT NULL THEN 1 ELSE 0 END AS has_logo, updated_at FROM domain_branding',
+  ).catch(() => []);
+  const branding = new Map(brandingRows.map((b) => [b.domain_id, b]));
   return c.json(
-    rows.map((d) => ({
-      id: d.id,
-      name: d.name,
-      zoneId: d.zone_id,
-      status: d.status,
-      catchAllMailboxId: d.catch_all_mailbox_id,
-      providerId: d.provider_id,
-      appHostname: d.app_hostname,
-      logoUpdatedAt: logos.get(d.id) ?? null,
-      addresses: counts.find((x) => x.domain_id === d.id)?.n ?? 0,
-      health: d.health_checked_at ? parseJson(d.health, null) : null,
-      healthCheckedAt: d.health_checked_at,
-      setup: domainStatePayload(d as never),
-      createdAt: d.created_at,
-    })),
+    rows.map((d) => {
+      const b = branding.get(d.id);
+      return {
+        id: d.id,
+        name: d.name,
+        zoneId: d.zone_id,
+        status: d.status,
+        catchAllMailboxId: d.catch_all_mailbox_id,
+        providerId: d.provider_id,
+        appHostname: d.app_hostname,
+        logoUpdatedAt: logos.get(d.id) ?? null,
+        companyLogoUpdatedAt: b?.has_logo ? b.updated_at : null,
+        companyName: b?.company_name ?? '',
+        publicBaseUrl: b?.public_base_url ?? '',
+        addresses: counts.find((x) => x.domain_id === d.id)?.n ?? 0,
+        health: d.health_checked_at ? parseJson(d.health, null) : null,
+        healthCheckedAt: d.health_checked_at,
+        setup: domainStatePayload(d as never),
+        createdAt: d.created_at,
+      };
+    }),
   );
 });
 
@@ -332,6 +346,40 @@ admin.delete('/domains/:id/logo', async (c) => {
   await removeSenderLogo(c.env, await settingsOf(c), d.id);
   await audit(c.env.DB, { userId: currentUser(c).id, action: 'domain.logo_removed', target: d.name, ip: clientIp(c) });
   return c.json({ ok: true });
+});
+
+// Company branding (logo & display name for Booking pages, E-Sign invites, and PDFs).
+admin.get('/domains/:id/branding', async (c) => {
+  return c.json(await getDomainBrandingByDomainId(c.env.DB, intParam(c, 'id')));
+});
+
+admin.put('/domains/:id/branding', async (c) => {
+  const d = await getDomain(c.env.DB, intParam(c, 'id'));
+  const input = await body(c, domainBrandingBodySchema);
+  const updated = await upsertDomainBranding(c.env.DB, d.id, input);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'domain.branding_set', target: d.name, ip: clientIp(c) });
+  return c.json(updated);
+});
+
+admin.delete('/domains/:id/branding/logo', async (c) => {
+  const d = await getDomain(c.env.DB, intParam(c, 'id'));
+  const updated = await removeDomainLogo(c.env.DB, d.id);
+  await audit(c.env.DB, { userId: currentUser(c).id, action: 'domain.branding_logo_removed', target: d.name, ip: clientIp(c) });
+  return c.json(updated);
+});
+
+admin.post('/domains/:id/branding/setup-routes', async (c) => {
+  const d = await getDomain(c.env.DB, intParam(c, 'id'));
+  const raw = (await c.req.json().catch(() => ({}))) as { hostname?: string };
+  const result = await setupDirectDomainRoutes(c.env, await settingsOf(c), d.id, typeof raw?.hostname === 'string' ? raw.hostname : undefined);
+  await audit(c.env.DB, {
+    userId: currentUser(c).id,
+    action: 'domain.direct_routes_set',
+    target: result.hostname,
+    details: { dnsMode: result.dnsMode },
+    ip: clientIp(c),
+  });
+  return c.json(result);
 });
 
 admin.post('/domains/:id/disable-rule', async (c) => {

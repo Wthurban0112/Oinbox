@@ -64,6 +64,23 @@ function decodePngDataUrl(dataUrl: string): Uint8Array {
   return new Uint8Array(Buffer.from(match[1], 'base64'));
 }
 
+async function embedBrandLogo(
+  doc: PDFDocument,
+  bytes?: Uint8Array | null,
+  mime?: 'image/png' | 'image/jpeg' | null,
+) {
+  if (!bytes || !bytes.byteLength) return null;
+  try {
+    return mime === 'image/jpeg' ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
+  } catch {
+    try {
+      return mime === 'image/jpeg' ? await doc.embedPng(bytes) : await doc.embedJpg(bytes);
+    } catch {
+      return null;
+    }
+  }
+}
+
 // Generates a clean 1-page Mutual NDA starter PDF with pre-placed normalized fields for BOTH
 // Party B (Recipient) and Party A (Sender / Countersigner).
 export async function generateStarterNdaPdf(input: {
@@ -71,15 +88,20 @@ export async function generateStarterNdaPdf(input: {
   senderName: string;
   senderEmail: string;
   governingLaw?: string;
+  brandName?: string | null;
+  brandLogoBytes?: Uint8Array | null;
+  brandLogoMime?: 'image/png' | 'image/jpeg' | null;
 }): Promise<{ bytes: Uint8Array; defaultFields: SignatureField[] }> {
   const doc = await PDFDocument.create();
   const title = input.title?.trim() || 'Mutual Non-Disclosure Agreement';
+  const brandLabel = input.brandName?.trim() || '';
   doc.setTitle(pdfSafeText(title));
-  doc.setCreator('OpenInbox Contracts & E-Sign');
-  doc.setProducer('OpenInbox (pdf-lib)');
+  doc.setCreator(pdfSafeText(brandLabel ? `${brandLabel} Contracts & E-Sign` : 'OpenInbox Contracts & E-Sign'));
+  doc.setProducer(pdfSafeText(brandLabel ? `${brandLabel} (pdf-lib)` : 'OpenInbox (pdf-lib)'));
 
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
+  const logoImg = await embedBrandLogo(doc, input.brandLogoBytes, input.brandLogoMime);
 
   const pageWidth = 612;
   const pageHeight = 792;
@@ -87,18 +109,56 @@ export async function generateStarterNdaPdf(input: {
   const cw = pageWidth - margin * 2;
   const page = doc.addPage([pageWidth, pageHeight]);
 
-  page.drawRectangle({ x: 0, y: pageHeight - 70, width: pageWidth, height: 70, color: rgb(0.08, 0.11, 0.18) });
-  page.drawText(pdfSafeText(title.toUpperCase()), { x: margin, y: pageHeight - 40, size: 14.5, font: fontBold, color: rgb(1, 1, 1) });
-  page.drawText(pdfSafeText(`Issued by ${input.senderName} <${input.senderEmail}>`), {
-    x: margin,
-    y: pageHeight - 57,
-    size: 9,
+  page.drawRectangle({ x: 0, y: pageHeight - 74, width: pageWidth, height: 74, color: rgb(0.08, 0.11, 0.18) });
+  let headerTextX = margin;
+  if (logoImg) {
+    const boxH = 44;
+    const maxBoxW = 112;
+    const scale = Math.min((maxBoxW - 12) / logoImg.width, (boxH - 10) / logoImg.height);
+    const drawW = logoImg.width * scale;
+    const drawH = logoImg.height * scale;
+    const boxW = Math.max(44, Math.min(maxBoxW, drawW + 12));
+    const boxY = pageHeight - 59;
+    page.drawRectangle({
+      x: margin,
+      y: boxY,
+      width: boxW,
+      height: boxH,
+      color: rgb(1, 1, 1),
+      borderColor: rgb(0.84, 0.87, 0.92),
+      borderWidth: 0.6,
+    });
+    page.drawImage(logoImg, {
+      x: margin + (boxW - drawW) / 2,
+      y: boxY + (boxH - drawH) / 2,
+      width: drawW,
+      height: drawH,
+    });
+    headerTextX = margin + boxW + 14;
+  }
+
+  const maxTitleChars = logoImg ? 42 : 56;
+  page.drawText(pdfSafeText(title.toUpperCase()).slice(0, maxTitleChars), {
+    x: headerTextX,
+    y: pageHeight - 38,
+    size: logoImg ? 13 : 14.5,
+    font: fontBold,
+    color: rgb(1, 1, 1),
+  });
+  const issuedByText = brandLabel
+    ? `Issued by ${brandLabel} (${input.senderName} <${input.senderEmail}>)`
+    : `Issued by ${input.senderName} <${input.senderEmail}>`;
+  page.drawText(pdfSafeText(issuedByText).slice(0, logoImg ? 64 : 84), {
+    x: headerTextX,
+    y: pageHeight - 56,
+    size: 8.8,
     font: fontRegular,
     color: rgb(0.76, 0.82, 0.92),
   });
 
   const law = input.governingLaw?.trim() || 'State of Delaware, USA';
-  let y = pageHeight - 96;
+  const esignPlatform = brandLabel || 'OpenInbox';
+  let y = pageHeight - 98;
   const sections: Array<[string, string]> = [
     [
       '1. Purpose & Confidential Information',
@@ -114,7 +174,7 @@ export async function generateStarterNdaPdf(input: {
     ],
     [
       '4. Term, Return & Governing Law',
-      `This Agreement remains in effect for two (2) years from execution and confidentiality obligations survive for two (2) years thereafter. Upon request, materials will be promptly returned or destroyed. This Agreement is governed by the laws of ${law}. Electronic signatures executed via OpenInbox are legally binding.`,
+      `This Agreement remains in effect for two (2) years from execution and confidentiality obligations survive for two (2) years thereafter. Upon request, materials will be promptly returned or destroyed. This Agreement is governed by the laws of ${law}. Electronic signatures executed via ${esignPlatform} are legally binding.`,
     ],
   ];
 
@@ -266,6 +326,9 @@ export interface SealPdfInput {
   mergeAttachmentPdfBytes?: Uint8Array | null;
   mergeAttachmentName?: string | null;
   separateAttachmentName?: string | null;
+  brandName?: string | null;
+  brandLogoBytes?: Uint8Array | null;
+  brandLogoMime?: 'image/png' | 'image/jpeg' | null;
 }
 
 export async function sealPdfWithFieldsAndCertificate(
@@ -398,19 +461,56 @@ export async function sealPdfWithFieldsAndCertificate(
   const cw = 612 - margin * 2;
   const createdIso = new Date(input.createdAt).toISOString();
   const completedIso = new Date(input.completedAt).toISOString();
+  const certBrandName = input.brandName?.trim() || '';
+  const certLogoImg = await embedBrandLogo(doc, input.brandLogoBytes, input.brandLogoMime);
 
   certPage.drawRectangle({ x: 0, y: 716, width: 612, height: 76, color: rgb(0.07, 0.11, 0.19) });
+  if (certLogoImg) {
+    const boxH = 48;
+    const maxBoxW = 108;
+    const scale = Math.min((maxBoxW - 12) / certLogoImg.width, (boxH - 10) / certLogoImg.height);
+    const drawW = certLogoImg.width * scale;
+    const drawH = certLogoImg.height * scale;
+    const boxW = Math.max(48, Math.min(maxBoxW, drawW + 12));
+    const boxX = 612 - margin - boxW;
+    const boxY = 730;
+    certPage.drawRectangle({
+      x: boxX,
+      y: boxY,
+      width: boxW,
+      height: boxH,
+      color: rgb(1, 1, 1),
+      borderColor: rgb(0.84, 0.87, 0.92),
+      borderWidth: 0.6,
+    });
+    certPage.drawImage(certLogoImg, {
+      x: boxX + (boxW - drawW) / 2,
+      y: boxY + (boxH - drawH) / 2,
+      width: drawW,
+      height: drawH,
+    });
+  }
+
   certPage.drawText('CERTIFICATE OF COMPLETION & AUDIT TRAIL', {
     x: margin,
-    y: 752,
-    size: 13.5,
+    y: certBrandName ? 757 : 752,
+    size: certLogoImg ? 12.2 : 13.5,
     font: fontBold,
     color: rgb(1, 1, 1),
   });
-  certPage.drawText(pdfSafeText(`Document ID: ${input.documentId}   |   Status: COMPLETED   |   Completed: ${completedIso}`), {
+  if (certBrandName) {
+    certPage.drawText(pdfSafeText(certBrandName).slice(0, 56), {
+      x: margin,
+      y: 742,
+      size: 8.6,
+      font: fontBold,
+      color: rgb(0.86, 0.91, 0.98),
+    });
+  }
+  certPage.drawText(pdfSafeText(`Document ID: ${input.documentId}  |  COMPLETED  |  ${completedIso}`), {
     x: margin,
-    y: 732,
-    size: 8.2,
+    y: certBrandName ? 727 : 732,
+    size: certLogoImg ? 7.4 : 8.2,
     font: fontMono,
     color: rgb(0.76, 0.84, 0.95),
   });
@@ -421,6 +521,7 @@ export async function sealPdfWithFieldsAndCertificate(
 
   const docRows: Array<[string, string]> = [
     ['Document Title', input.title],
+    ...(certBrandName ? [['Issuing Company', certBrandName] as [string, string]] : []),
     ['Sender Mailbox', `${input.senderName} <${input.senderEmail}>`],
     ['Created (UTC)', createdIso],
     ['Completed (UTC)', completedIso],
@@ -475,13 +576,20 @@ export async function sealPdfWithFieldsAndCertificate(
   certPage.drawText(originalHashSha256, { x: margin + 144, y: cy - 24, size: 7.1, font: fontMono, color: rgb(0.1, 0.12, 0.16) });
   certPage.drawText('Signed Content SHA-256:', { x: margin + 10, y: cy - 38, size: 7.6, font: fontBold, color: rgb(0.25, 0.28, 0.34) });
   certPage.drawText(contentHashSha256, { x: margin + 144, y: cy - 38, size: 7.1, font: fontMono, color: rgb(0.1, 0.12, 0.16) });
-  certPage.drawText('Final sealed PDF SHA-256 is recorded in OpenInbox D1 and delivered in all completion emails.', {
-    x: margin + 10,
-    y: cy - 52,
-    size: 6.8,
-    font: fontRegular,
-    color: rgb(0.4, 0.45, 0.52),
-  });
+  certPage.drawText(
+    pdfSafeText(
+      certBrandName
+        ? `Final sealed PDF SHA-256 is recorded by ${certBrandName} and delivered in all completion emails.`
+        : 'Final sealed PDF SHA-256 is recorded in OpenInbox D1 and delivered in all completion emails.',
+    ),
+    {
+      x: margin + 10,
+      y: cy - 52,
+      size: 6.8,
+      font: fontRegular,
+      color: rgb(0.4, 0.45, 0.52),
+    },
+  );
   cy -= 78;
 
   certPage.drawText('CHRONOLOGICAL AUDIT TRAIL', { x: margin, y: cy, size: 8.8, font: fontBold, color: rgb(0.35, 0.4, 0.48) });
