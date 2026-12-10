@@ -2,7 +2,11 @@
 // and the host "Send Booking / Invite" modal.
 import { Building2, User } from 'lucide-react';
 import { Field, Input } from '../../web/components/ui/form';
-import { DEFAULT_COMPANY_SENDER_PREFIX, type BookingSenderMode } from '../shared/types';
+import {
+  DEFAULT_COMPANY_SENDER_PREFIX,
+  formatCompanyDisplayName,
+  type BookingSenderMode,
+} from '../shared/types';
 
 function extractDomain(email: string): string {
   const idx = email.lastIndexOf('@');
@@ -43,7 +47,7 @@ export function SenderIdentityField({
   const domain = extractDomain(mailboxAddress) || 'yourdomain.com';
   const cleanPrefix = previewPrefix(companySenderPrefix);
   const companyAddress = `${cleanPrefix}@${domain}`;
-  const companyName = brandLabel?.trim() || domain;
+  const companyName = formatCompanyDisplayName(brandLabel, domain);
   const userLabel = hostName?.trim() ? `${hostName.trim()} <${mailboxAddress}>` : mailboxAddress;
   const baseLocalPart = cleanPrefix.split('+')[0] || 'booking';
 

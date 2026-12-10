@@ -15,6 +15,7 @@ import { sendTransactionalEmail } from '../../worker/services/send';
 import {
   BOOKING_LOCATION_LABELS,
   DEFAULT_COMPANY_SENDER_PREFIX,
+  formatCompanyDisplayName,
   MAX_BOOKING_EVENT_ATTACHMENTS,
   MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
@@ -115,6 +116,19 @@ function sanitizeCompanySenderPrefix(raw: string | null | undefined): string {
   return cleaned || DEFAULT_COMPANY_SENDER_PREFIX;
 }
 
+function formatHostBodyName(
+  userName: string | null | undefined,
+  mailboxDisplayName: string | null | undefined,
+  mailboxAddress: string,
+): string {
+  const userTrim = (userName ?? '').trim();
+  if (userTrim && !userTrim.includes('@')) return userTrim;
+  const mbTrim = (mailboxDisplayName ?? '').trim();
+  if (mbTrim && !mbTrim.includes('@')) return mbTrim;
+  const local = (userTrim || mbTrim || mailboxAddress).split('@')[0]?.trim();
+  return local || mailboxAddress;
+}
+
 interface ResolvedBookingSender {
   senderMode: BookingSenderMode;
   companySenderPrefix: string;
@@ -140,8 +154,9 @@ function resolveBookingSenderIdentity(opts: {
   if (mode === 'company' && domain) {
     const companyAddress = `${prefix}@${domain}`;
     const explicitBrand = (opts.mailboxBrandLabel ?? '').trim();
-    const fallbackBrand = opts.brandHasCustomBrand ? (opts.brandCompanyName ?? '').trim() : '';
-    const displayName = explicitBrand || fallbackBrand || domain;
+    const rawBrandCompany = opts.brandHasCustomBrand ? (opts.brandCompanyName ?? '').trim() : '';
+    const customBrandCompany = rawBrandCompany && rawBrandCompany.toLowerCase() !== domain.toLowerCase() ? rawBrandCompany : '';
+    const displayName = formatCompanyDisplayName(explicitBrand || customBrandCompany, domain);
     return {
       senderMode: 'company',
       companySenderPrefix: prefix,
@@ -765,6 +780,7 @@ interface ResolvedPublicEvent extends EventTypeRow {
   mailbox_address: string;
   mailbox_brand_label?: string | null;
   host_name: string;
+  user_name?: string | null;
   user_email: string;
 }
 
@@ -774,7 +790,8 @@ async function resolvePublicEvent(db: D1Database, username: string, slug: string
   const candidates = await all<ResolvedPublicEvent>(
     db,
     `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
-            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name, u.email AS user_email
+            COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
+            u.name AS user_name, u.email AS user_email
        FROM booking_event_types et
        JOIN mailboxes m ON m.id = et.mailbox_id
        JOIN users u ON u.id = et.user_id
@@ -1034,11 +1051,12 @@ async function createConfirmedBookingInternal(
   };
 
   const guestAttachments = [icsAttachment, ...staticAttachments];
+  const hostBodyName = formatHostBodyName(ev.user_name, ev.host_name, ev.mailbox_address);
 
   const guestText = [
     `Hi ${guestName},`,
     '',
-    `Your booking for "${ev.title}" with ${ev.host_name} is confirmed.`,
+    `Your booking for "${ev.title}" with ${hostBodyName} is confirmed.`,
     eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
     '',
     `When: ${friendlyGuest}`,
@@ -1069,7 +1087,7 @@ async function createConfirmedBookingInternal(
   const guestHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
     ${brandHeaderHtml}
     <p>Hi ${escapeHtml(guestName)},</p>
-    <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(ev.host_name)} is confirmed.</p>
+    <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(hostBodyName)} is confirmed.</p>
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
     ${signatureCalloutHtml}
     <p><strong>When:</strong> ${escapeHtml(friendlyGuest)}<br/><strong>Where:</strong> ${escapeHtml(locationDisplay)}${additionalGuests.length ? `<br/><strong>Guests:</strong> ${escapeHtml([guestEmail, ...additionalGuests].join(', '))}` : ''}${guestNotes ? `<br/><strong>Notes:</strong> ${escapeHtml(guestNotes)}` : ''}</p>
@@ -1556,7 +1574,8 @@ export async function sendHostBookingInvite(
   const ev = await first<ResolvedPublicEvent>(
     db,
     `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
-            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
+            COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
+            u.name AS user_name,
             u.email AS user_email
        FROM booking_event_types et
        JOIN mailboxes m ON m.id = et.mailbox_id
@@ -1624,7 +1643,7 @@ export async function sendHostBookingInvite(
     brandCompanyName: brand.companyName,
     brandHasCustomBrand: brand.hasCustomBrand,
   });
-  const inviterDisplayName = sender.senderMode === 'company' ? sender.from.name : ev.host_name;
+  const inviterDisplayName = formatHostBodyName(ev.user_name, ev.host_name, ev.mailbox_address);
   const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
   const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
   const personalNote = (input.message ?? '').trim().slice(0, 2000);
@@ -1769,7 +1788,8 @@ export async function resolvePublicEventByDomainSlug(
   const candidates = await all<ResolvedPublicEvent>(
     db,
     `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
-            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
+            COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
+            u.name AS user_name,
             u.email AS user_email
        FROM booking_event_types et
        JOIN mailboxes m ON m.id = et.mailbox_id

@@ -36,6 +36,7 @@ import {
   BOOKING_LOCATION_LABELS,
   COMMON_TIMEZONES,
   DEFAULT_COMPANY_SENDER_PREFIX,
+  formatCompanyDisplayName,
   MAX_BOOKING_EVENT_ATTACHMENTS,
   MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
@@ -266,7 +267,7 @@ export default function CalendarBookingPage() {
 
                   <div className="text-[11.5px] text-faint">
                     {et.senderMode === 'company'
-                      ? `Invites sent as ${et.mailboxBrandLabel || et.mailboxAddress.split('@')[1] || 'Company'} (${et.companySenderPrefix}@${et.mailboxAddress.split('@')[1] || ''}) · replies to ${et.mailboxAddress}`
+                      ? `Invites sent as ${formatCompanyDisplayName(et.mailboxBrandLabel, et.mailboxAddress.split('@')[1] || '')} (${et.companySenderPrefix}@${et.mailboxAddress.split('@')[1] || ''}) · replies to ${et.mailboxAddress}`
                       : `Invites sent from ${et.mailboxAddress}`}
                   </div>
 

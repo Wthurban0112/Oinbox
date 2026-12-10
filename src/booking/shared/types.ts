@@ -4,6 +4,21 @@ export type BookingLocationType = 'custom_link' | 'phone' | 'in_person';
 export type BookingSenderMode = 'user' | 'company';
 export const DEFAULT_COMPANY_SENDER_PREFIX = 'booking+invite';
 
+/**
+ * Formats the company display name used in the From header & .ics ORGANIZER CN
+ * when sender_mode === 'company': uses custom brand_label if set, otherwise strips
+ * everything from the first '.' onward from the domain and capitalizes the first letter.
+ */
+export function formatCompanyDisplayName(brandLabel: string | null | undefined, domain: string): string {
+  const custom = (brandLabel ?? '').trim();
+  if (custom) return custom;
+  const cleanDomain = domain.trim().toLowerCase();
+  const dotIdx = cleanDomain.indexOf('.');
+  const stem = (dotIdx > 0 ? cleanDomain.slice(0, dotIdx) : cleanDomain).trim();
+  if (!stem) return cleanDomain;
+  return stem.charAt(0).toUpperCase() + stem.slice(1);
+}
+
 export const BOOKING_LOCATION_LABELS: Record<BookingLocationType, string> = {
   custom_link: 'Video / Custom Link',
   phone: 'Phone Call',
