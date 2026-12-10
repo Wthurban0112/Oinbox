@@ -31,6 +31,7 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(version),
   },
   build: {
+    assetsDir: 'oi-assets',
     chunkSizeWarningLimit: 900,
   },
 });

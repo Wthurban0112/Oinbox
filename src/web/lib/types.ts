@@ -211,6 +211,7 @@ export interface DomainInfo {
   logoUpdatedAt: number | null;
   companyLogoUpdatedAt?: number | null;
   companyName?: string;
+  publicBaseUrl?: string;
   addresses: number;
   health: { items: HealthItem[]; conflicts: { address: string; action: string }[]; checkedAt: number } | null;
   healthCheckedAt: number | null;

@@ -1,16 +1,17 @@
-// Modal for Admin → Domains to customize a domain's Company Logo & Company Name
-// used on public Booking pages, E-Signature invites, public signing portals, and PDFs.
+// Modal for Admin → Domains to customize a domain's Company Logo, Company Display Name,
+// and Direct-Domain Public Link Base URL (e.g. https://company.com/book/... & /sign/...)
+// including one-click Cloudflare Worker Route setup that leaves the main website untouched.
 import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Building2, ImageUp, Trash2 } from 'lucide-react';
-import { del, get, put } from '../../web/lib/api';
+import { Building2, Globe, ImageUp, Sparkles, Trash2 } from 'lucide-react';
+import { del, get, post, put } from '../../web/lib/api';
 import { useAction, useInvalidate } from '../../web/lib/hooks';
 import type { DomainInfo } from '../../web/lib/types';
 import { Button } from '../../web/components/ui/button';
 import { Field, Input } from '../../web/components/ui/form';
 import { Alert, PageSpinner } from '../../web/components/ui/misc';
 import { Dialog } from '../../web/components/ui/overlay';
-import type { DomainBrandingInfo } from '../shared/types';
+import type { DirectDomainRouteResult, DomainBrandingInfo } from '../shared/types';
 import { prepareCompanyLogoDataUrl } from './logoUpload';
 
 export function DomainBrandingDialog({ domain, onClose }: { domain: DomainInfo; onClose: () => void }) {
@@ -23,13 +24,16 @@ export function DomainBrandingDialog({ domain, onClose }: { domain: DomainInfo; 
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [companyName, setCompanyName] = useState('');
+  const [publicBaseUrl, setPublicBaseUrl] = useState('');
   const [initialized, setInitialized] = useState(false);
   const [pendingLogo, setPendingLogo] = useState<{ dataUrl: string; name: string; bytes: number } | null>(null);
   const [pickError, setPickError] = useState('');
+  const [routeResult, setRouteResult] = useState<DirectDomainRouteResult | null>(null);
 
   useEffect(() => {
     if (q.data && !initialized) {
       setCompanyName(q.data.companyName || '');
+      setPublicBaseUrl(q.data.publicBaseUrl || '');
       setInitialized(true);
     }
   }, [q.data, initialized]);
@@ -51,7 +55,9 @@ export function DomainBrandingDialog({ domain, onClose }: { domain: DomainInfo; 
     }
   };
 
-  const dirty = Boolean(pendingLogo) || (initialized && companyName.trim() !== (data?.companyName ?? ''));
+  const dirty =
+    Boolean(pendingLogo) ||
+    (initialized && (companyName.trim() !== (data?.companyName ?? '') || publicBaseUrl.trim() !== (data?.publicBaseUrl ?? '')));
 
   const save = () =>
     run(
@@ -59,6 +65,7 @@ export function DomainBrandingDialog({ domain, onClose }: { domain: DomainInfo; 
       async () => {
         await put(`/admin/domains/${domain.id}/branding`, {
           companyName: companyName.trim(),
+          publicBaseUrl: publicBaseUrl.trim(),
           ...(pendingLogo ? { logoBase64: pendingLogo.dataUrl } : {}),
         });
         setPendingLogo(null);
@@ -66,6 +73,24 @@ export function DomainBrandingDialog({ domain, onClose }: { domain: DomainInfo; 
         onClose();
       },
       'Company branding saved',
+    );
+
+  const setupDirectRoutes = () =>
+    run(
+      'routes',
+      async () => {
+        const cleanedHost = publicBaseUrl
+          .trim()
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '');
+        const res = await post<DirectDomainRouteResult>(`/admin/domains/${domain.id}/branding/setup-routes`, {
+          hostname: cleanedHost || domain.name,
+        });
+        setRouteResult(res);
+        setPublicBaseUrl(res.publicBaseUrl);
+        await invalidate(['admin', 'domain-branding', domain.id], ['admin', 'domains']);
+      },
+      `Direct domain routes enabled for ${domain.name}`,
     );
 
   const removeLogo = () =>
@@ -84,8 +109,8 @@ export function DomainBrandingDialog({ domain, onClose }: { domain: DomainInfo; 
       open
       onClose={onClose}
       size="lg"
-      title={`Company logo for ${domain.name}`}
-      description="Shown instead of the OpenInbox logo on public Booking pages, booking confirmation emails, E-Signature invites, public signing portals, and generated/sealed PDFs for this domain."
+      title={`Company branding for ${domain.name}`}
+      description="Customize the company logo, display name, and direct booking/invite URL (e.g. https://yourdomain.com/book/...) for this domain."
       footerStart={
         data?.hasLogo ? (
           <Button variant="ghost" icon={<Trash2 />} loading={busy === 'remove'} onClick={removeLogo}>
@@ -119,6 +144,47 @@ export function DomainBrandingDialog({ domain, onClose }: { domain: DomainInfo; 
               placeholder={`e.g. ${domain.name.split('.')[0]?.replace(/^\w/, (c) => c.toUpperCase()) || 'Acme'} Inc.`}
             />
           </Field>
+
+          <Field
+            label="Direct Booking & Invite Link Domain"
+            hint={`Use your direct domain (e.g. https://${domain.name}) so booking links become https://${domain.name}/book/… and signing links become https://${domain.name}/sign/… instead of mail.${domain.name}.`}
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                value={publicBaseUrl}
+                maxLength={255}
+                onChange={(e) => setPublicBaseUrl(e.target.value)}
+                placeholder={`https://${domain.name}`}
+                className="min-w-[220px] flex-1 font-mono text-xs"
+              />
+              <Button
+                size="sm"
+                icon={<Globe className="h-3.5 w-3.5" />}
+                loading={busy === 'routes'}
+                onClick={setupDirectRoutes}
+                title={`Creates Cloudflare Worker routes for /book/*, /sign/*, /api/public/*, and /oi-assets/* on ${domain.name} without touching your main website`}
+              >
+                Enable https://{domain.name}
+              </Button>
+            </div>
+            <p className="mt-1.5 text-[11.5px] text-muted">
+              <Sparkles className="mr-1 inline h-3 w-3 text-primary-text" />
+              Clicking <strong>Enable https://{domain.name}</strong> configures path-only Cloudflare routes (<code>/book/*</code>, <code>/sign/*</code>, <code>/api/public/*</code>, <code>/oi-assets/*</code>) so your main website at <code>https://{domain.name}/</code> stays completely untouched.
+            </p>
+          </Field>
+
+          {routeResult && (
+            <Alert tone={routeResult.warning ? 'warning' : 'success'}>
+              {routeResult.warning ? (
+                routeResult.warning
+              ) : (
+                <>
+                  Direct domain active at <strong>{routeResult.publicBaseUrl}</strong>! Booking and E-Sign invite links for <strong>{domain.name}</strong> now use{' '}
+                  <code>{routeResult.publicBaseUrl}/book/…</code> and <code>{routeResult.publicBaseUrl}/sign/…</code>.
+                </>
+              )}
+            </Alert>
+          )}
 
           <div className="space-y-2">
             <div className="text-xs font-medium text-fg">Company Logo</div>

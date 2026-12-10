@@ -32,7 +32,12 @@ import type {
 import { generateStarterNdaPdf, sealPdfWithFieldsAndCertificate, type SealSignerSummary } from './pdf';
 import { deletePdfFile, getPdfFile, putPdfFile, storageKindOf } from './storage';
 import { logActivity } from '../../activity/logger';
-import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
+import {
+  renderBrandedEmailHeaderHtml,
+  resolveDomainBrandForMailbox,
+  resolvePublicBaseUrlForMailbox,
+  resolvePublicBaseUrlsForMailboxes,
+} from '../../branding/service';
 
 interface TemplateRow {
   id: number;
@@ -542,7 +547,12 @@ export async function listRequests(env: Env, user: SessionUser, limit = 100): Pr
     list.push(s);
     byReq.set(s.request_id, list);
   }
-  return rows.map((r) => toRequestSummary(r, byReq.get(r.id) ?? [], settings.appUrl));
+  const baseUrlMap = await resolvePublicBaseUrlsForMailboxes(
+    env.DB,
+    rows.map((r) => r.mailbox_id),
+    settings.appUrl,
+  );
+  return rows.map((r) => toRequestSummary(r, byReq.get(r.id) ?? [], baseUrlMap.get(r.mailbox_id) ?? settings.appUrl));
 }
 
 export async function getRequest(env: Env, user: SessionUser, id: number): Promise<SignatureRequest> {
@@ -554,7 +564,8 @@ export async function getRequest(env: Env, user: SessionUser, id: number): Promi
     'SELECT * FROM signature_request_signers WHERE request_id = ? ORDER BY signing_order ASC',
     row.id,
   );
-  return toRequestSummary(row, signers, settings.appUrl);
+  const baseUrl = await resolvePublicBaseUrlForMailbox(env.DB, row.mailbox_id, settings.appUrl);
+  return toRequestSummary(row, signers, baseUrl);
 }
 
 async function emailSigningInvitation(
@@ -713,6 +724,7 @@ export async function createRequest(
       ? { name: countersignerName, email: countersignerEmail, token: senderToken }
       : { name: signerName, email: signerEmail, token: recipientToken };
 
+    const baseUrl = await resolvePublicBaseUrlForMailbox(db, mailbox.id, settings.appUrl, input.originUrl);
     const sendRes = await emailSigningInvitation(env, {
       mailboxId: mailbox.id,
       senderName: mailbox.displayName,
@@ -720,7 +732,7 @@ export async function createRequest(
       signerName: firstSigner.name,
       signerEmail: firstSigner.email,
       title: tpl.title,
-      signUrl: publicSignUrl(settings.appUrl, firstSigner.token),
+      signUrl: publicSignUrl(baseUrl, firstSigner.token),
       note: input.message?.trim() || undefined,
       originUrl: input.originUrl,
     });
@@ -779,6 +791,7 @@ export async function resendRequestEmail(
   }
 
   const priorSigned = effectiveSigners.find((s) => s.status === 'signed');
+  const baseUrl = await resolvePublicBaseUrlForMailbox(db, row.mailbox_id, settings.appUrl, meta.originUrl);
   const sendRes = await emailSigningInvitation(env, {
     mailboxId: row.mailbox_id,
     senderName: row.sender_name,
@@ -786,7 +799,7 @@ export async function resendRequestEmail(
     signerName: activeSigner.signer_name,
     signerEmail: activeSigner.signer_email,
     title: row.template_title,
-    signUrl: publicSignUrl(settings.appUrl, activeSigner.signing_token),
+    signUrl: publicSignUrl(baseUrl, activeSigner.signing_token),
     isCountersign: activeSigner.signing_order > 1,
     priorSignerName: priorSigned?.signer_name,
     originUrl: meta.originUrl,
@@ -889,12 +902,13 @@ export async function createBookingLinkedSignatureRequest(
       .bind(newId(), id, signerName, signerEmail, recipientToken, now),
   ]);
 
+  const baseUrl = await resolvePublicBaseUrlForMailbox(db, params.mailboxId, settings.appUrl);
   return {
     id,
     templateTitle: tpl.title,
     signingToken: recipientToken,
     signingPath: publicSignPath(recipientToken),
-    signingUrl: publicSignUrl(settings.appUrl, recipientToken),
+    signingUrl: publicSignUrl(baseUrl, recipientToken),
   };
 }
 
@@ -1054,7 +1068,7 @@ export async function getPublicSigningRequest(
     instanceName: settings.instanceName,
     brandName: brand.companyName,
     brandLogoUrl: brand.logoPath,
-    postSignBookingUrl: resolveFullUrl(settings.appUrl, req.post_sign_booking_url),
+    postSignBookingUrl: resolveFullUrl(brand.publicBaseUrl ?? settings.appUrl, req.post_sign_booking_url),
     postSignMessage: req.post_sign_message ?? '',
     postSignAttachmentName: req.post_sign_attachment_name ?? null,
     postSignDeliveryMode: req.post_sign_delivery_mode === 'merge_into_pdf' ? 'merge_into_pdf' : 'separate_attachment',
@@ -1155,7 +1169,8 @@ export async function completePublicSigning(
       "UPDATE signature_request_signers SET status = 'pending' WHERE id = ? AND status = 'waiting'",
       nextSigner.id,
     );
-    const nextUrl = publicSignUrl(settings.appUrl, nextSigner.signing_token);
+    const nextBaseUrl = await resolvePublicBaseUrlForMailbox(env.DB, req.mailbox_id, settings.appUrl, input.originUrl);
+    const nextUrl = publicSignUrl(nextBaseUrl, nextSigner.signing_token);
     const emailedNext = await emailSigningInvitation(env, {
       mailboxId: req.mailbox_id,
       senderName: req.sender_name,
@@ -1341,7 +1356,7 @@ export async function completePublicSigning(
     });
   }
 
-  const bookingUrl = resolveFullUrl(settings.appUrl, req.post_sign_booking_url);
+  const bookingUrl = resolveFullUrl(brand.publicBaseUrl ?? settings.appUrl, req.post_sign_booking_url);
   const customMessage = (req.post_sign_message ?? '').trim();
   const completedIso = new Date(completedAt).toISOString();
   const partyList = signerSummaries.map((s) => `${s.signerName} <${s.signerEmail}>`).join(', ');

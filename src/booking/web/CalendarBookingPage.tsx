@@ -105,7 +105,7 @@ export default function CalendarBookingPage() {
   const signatureTemplates = esignTemplatesQ.data?.templates ?? [];
   const username = availQ.data?.username ?? 'host';
 
-  const fullLink = (path: string) => `${window.location.origin}${path}`;
+  const fullLink = (urlOrPath: string) => (/^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${window.location.origin}${urlOrPath}`);
 
   return (
     <div className="h-full overflow-y-auto bg-bg">
@@ -183,7 +183,9 @@ export default function CalendarBookingPage() {
                         <h3 className="truncate text-sm font-semibold">{et.title}</h3>
                         <StatusPill tone={et.isActive ? 'success' : 'neutral'}>{et.isActive ? 'Active' : 'Paused'}</StatusPill>
                       </div>
-                      <div className="mt-1 truncate font-mono text-xs text-primary-text">{et.bookingPath}</div>
+                      <div className="mt-1 truncate font-mono text-xs text-primary-text" title={fullLink(et.bookingUrl || et.bookingPath)}>
+                        {et.bookingUrl?.startsWith('http') ? et.bookingUrl : et.bookingPath}
+                      </div>
                     </div>
                     <Switch
                       checked={et.isActive}
@@ -241,14 +243,14 @@ export default function CalendarBookingPage() {
                       size="xs"
                       icon={<Copy className="h-3.5 w-3.5" />}
                       onClick={() => {
-                        void copyText(fullLink(et.bookingPath));
+                        void copyText(fullLink(et.bookingUrl || et.bookingPath));
                         toast.success('Booking link copied');
                       }}
                     >
                       Copy Booking Link
                     </Button>
                     <a
-                      href={et.bookingPath}
+                      href={et.bookingUrl?.startsWith('http') ? et.bookingUrl : et.bookingPath}
                       target="_blank"
                       rel="noreferrer"
                       className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-border bg-surface px-2.5 text-xs font-medium text-fg shadow-card hover:border-border-strong"

@@ -264,8 +264,15 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
             </Button>
           </div>
         </Field>
-        <Field label="Company logo (Booking & PDFs)" hint="Replaces the OpenInbox logo on Booking pages, invite emails, signing portals, and PDFs for this domain.">
-          <div className="flex items-center gap-2.5">
+        <Field
+          label="Company branding & direct links"
+          hint={
+            d.publicBaseUrl
+              ? `Booking & E-Sign links use ${d.publicBaseUrl}/book/… and ${d.publicBaseUrl}/sign/….`
+              : `Customize logo and set https://${d.name}/book/… so invite links use your direct domain instead of mail.${d.name}.`
+          }
+        >
+          <div className="flex flex-wrap items-center gap-2.5">
             {d.companyLogoUpdatedAt && (
               <img
                 src={`/api/public/brand/${encodeURIComponent(d.name)}/logo?v=${d.companyLogoUpdatedAt}`}
@@ -273,8 +280,8 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
                 className="h-9 max-w-[120px] rounded-md border border-border bg-white px-1.5 object-contain"
               />
             )}
-            <Button size="sm" icon={d.companyLogoUpdatedAt ? undefined : <ImageUp />} onClick={() => setBrandingOpen(true)}>
-              {d.companyLogoUpdatedAt ? 'Change' : 'Customize logo'}
+            <Button size="sm" icon={d.companyLogoUpdatedAt || d.publicBaseUrl ? undefined : <ImageUp />} onClick={() => setBrandingOpen(true)}>
+              {d.companyLogoUpdatedAt || d.publicBaseUrl ? 'Customize' : 'Customize logo & links'}
             </Button>
           </div>
         </Field>

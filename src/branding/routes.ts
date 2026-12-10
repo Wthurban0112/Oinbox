@@ -16,6 +16,7 @@ import {
 
 export const domainBrandingBodySchema = z.object({
   companyName: z.string().trim().max(80).optional(),
+  publicBaseUrl: z.string().trim().max(255).optional(),
   logoBase64: z.string().max(900_000).nullable().optional(),
 });
 

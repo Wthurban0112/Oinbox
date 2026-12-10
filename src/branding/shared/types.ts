@@ -8,8 +8,17 @@ export interface DomainBrandingInfo {
   domainId: number;
   domainName: string;
   companyName: string;
+  publicBaseUrl: string;
   hasLogo: boolean;
   logoUrl: string | null;
   updatedAt: number | null;
   canEdit?: boolean;
+}
+
+export interface DirectDomainRouteResult {
+  hostname: string;
+  publicBaseUrl: string;
+  routes: Array<{ pattern: string; status: 'created' | 'exists' }>;
+  dnsMode: 'existing_proxied' | 'existing_dns_only' | 'created_proxied';
+  warning?: string;
 }

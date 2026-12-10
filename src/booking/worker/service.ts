@@ -29,7 +29,7 @@ import {
 } from '../shared/types';
 import { descriptionHtmlToPlainText } from '../shared/description';
 import { logActivity } from '../../activity/logger';
-import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
+import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox, resolvePublicBaseUrlsForMailboxes } from '../../branding/service';
 import { createBookingLinkedSignatureRequest } from '../../esign/worker/service';
 import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
 import { buildIcsInvite } from './ics';
@@ -298,10 +298,16 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
   ]);
   const countMap = new Map(counts.map((c) => [c.event_type_id, c.cnt]));
   const templateTitleMap = new Map(templates.map((t) => [String(t.id), t.title]));
+  const baseUrlMap = await resolvePublicBaseUrlsForMailboxes(
+    db,
+    rows.map((r) => r.mailbox_id),
+    settings.appUrl,
+  );
 
   return rows.map((r) => {
     const linkedId = r.linked_signature_template_id?.trim() || null;
     const linkedTitle = linkedId ? (templateTitleMap.get(linkedId) ?? null) : null;
+    const domainBaseUrl = baseUrlMap.get(r.mailbox_id) ?? settings.appUrl;
     return {
       id: r.id,
       userId: r.user_id,
@@ -321,7 +327,7 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       linkedSignatureTemplateTitle: linkedTitle,
       upcomingCount: countMap.get(r.id) ?? 0,
       bookingPath: publicBookingPath(username, r.slug),
-      bookingUrl: publicBookingUrl(settings.appUrl, username, r.slug),
+      bookingUrl: publicBookingUrl(domainBaseUrl, username, r.slug),
       createdAt: r.created_at,
     };
   });
@@ -719,8 +725,13 @@ export async function createPublicBooking(
     now,
   );
 
+  const brand = await resolveDomainBrandForMailbox(db, ev.mailbox_id, {
+    appUrl: settings.appUrl,
+    originUrl: input.originUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
   const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
-  const cancelUrl = publicCancelUrl(settings.appUrl, cancelToken);
+  const cancelUrl = publicCancelUrl(brand.publicBaseUrl ?? settings.appUrl, cancelToken);
   const friendlyGuest = formatFriendlyRange(matched.startTimeUtc, matched.endTimeUtc, guestTz);
   const friendlyHost = formatFriendlyRange(matched.startTimeUtc, matched.endTimeUtc, hostTz);
   const eventDescriptionPlain = descriptionHtmlToPlainText(ev.description);
@@ -832,11 +843,6 @@ export async function createPublicBooking(
       </div>`
     : '';
 
-  const brand = await resolveDomainBrandForMailbox(db, ev.mailbox_id, {
-    appUrl: settings.appUrl,
-    originUrl: input.originUrl,
-    fallbackInstanceName: settings.instanceName,
-  });
   const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
 
   const guestHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">

@@ -24,26 +24,37 @@ describe('Per-Domain Company Logo & Branding (src/branding/*)', () => {
     const [domain] = await admin.get('/api/admin/domains');
     const [box] = await admin.get('/api/mailboxes');
 
-    // Rejects invalid / non-image payloads
+    // Set global appUrl to mail.example.com to verify direct domain overrides it cleanly
+    await admin.patch('/api/admin/settings', { appUrl: 'https://mail.example.com' });
+
+    // Rejects invalid / non-image payloads and invalid publicBaseUrl
     const badRes = await admin.request('PUT', `/api/admin/domains/${domain.id}/branding`, {
       companyName: 'Acme Corp',
       logoBase64: 'data:image/png;base64,bm90LWEtcG5n', // "not-a-png"
     });
     expect(badRes.status).toBe(400);
 
-    // Save custom company logo & display name on the domain
+    const badUrlRes = await admin.request('PUT', `/api/admin/domains/${domain.id}/branding`, {
+      publicBaseUrl: 'https://example.com/extra/path',
+    });
+    expect(badUrlRes.status).toBe(400);
+
+    // Save custom company logo, display name, and direct domain publicBaseUrl (no "mail." prefix!)
     const saved = await admin.put(`/api/admin/domains/${domain.id}/branding`, {
       companyName: 'Acme Builders LLC',
+      publicBaseUrl: 'example.com', // normalized automatically to https://example.com
       logoBase64: SAMPLE_PNG_DATA_URL,
     });
     expect(saved.domainId).toBe(domain.id);
     expect(saved.companyName).toBe('Acme Builders LLC');
+    expect(saved.publicBaseUrl).toBe('https://example.com');
     expect(saved.hasLogo).toBe(true);
     expect(saved.logoUrl).toMatch(/^\/api\/public\/brand\/example\.com\/logo\?v=\d+$/);
 
-    // GET /api/admin/domains reflects companyLogoUpdatedAt & companyName
+    // GET /api/admin/domains reflects companyLogoUpdatedAt, companyName, and publicBaseUrl
     const [domainAfter] = await admin.get('/api/admin/domains');
     expect(domainAfter.companyName).toBe('Acme Builders LLC');
+    expect(domainAfter.publicBaseUrl).toBe('https://example.com');
     expect(typeof domainAfter.companyLogoUpdatedAt).toBe('number');
 
     // Public unauthenticated client fetches the PNG binary cleanly
@@ -55,7 +66,7 @@ describe('Per-Domain Company Logo & Branding (src/branding/*)', () => {
     expect(logoBuf[0]).toBe(0x89);
     expect(logoBuf[1]).toBe(0x50);
 
-    // 1. Booking page & cancellation page show the company logo & name instead of OpenInbox
+    // 1. Booking event type URL uses direct domain https://example.com/book/... (NOT mail.example.com)
     const ev = await admin.post('/api/booking/event-types', {
       mailboxId: box.id,
       title: 'Site Walkthrough',
@@ -64,13 +75,14 @@ describe('Per-Domain Company Logo & Branding (src/branding/*)', () => {
       locationType: 'phone',
       locationValue: '+1-555-0100',
     });
+    expect(ev.bookingUrl).toBe(`https://example.com/book/${ev.username}/site-walkthrough`);
 
     const pubEv = await guest.get(`/api/public/book/${encodeURIComponent(ev.username)}/${encodeURIComponent(ev.slug)}`);
     expect(pubEv.brandName).toBe('Acme Builders LLC');
     expect(pubEv.brandLogoUrl).toBe(saved.logoUrl);
 
-    // 2. E-Sign Starter NDA embeds the company logo in page 1, public signing portal shows it,
-    //    and final sealed PDF embeds it on the Certificate of Completion page.
+    // 2. E-Sign Starter NDA embeds the company logo in page 1, signing URLs use https://example.com/sign/...,
+    //    public signing portal shows the company logo, and final sealed PDF embeds it on the Audit Certificate.
     const tpl = await admin.post('/api/esign/templates', {
       mailboxId: box.id,
       title: 'Acme Mutual NDA',
@@ -92,6 +104,8 @@ describe('Per-Domain Company Logo & Branding (src/branding/*)', () => {
       sendEmail: false,
     });
     const token = reqRes.request.signingToken as string;
+    expect(reqRes.request.signingUrl).toBe(`https://example.com/sign/${token}`);
+    expect(reqRes.request.signers[0].signingUrl).toBe(`https://example.com/sign/${token}`);
 
     const pubDoc = await guest.get(`/api/public/sign/${encodeURIComponent(token)}`);
     expect(pubDoc.brandName).toBe('Acme Builders LLC');
