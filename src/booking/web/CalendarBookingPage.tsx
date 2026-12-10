@@ -14,6 +14,7 @@ import {
   Paperclip,
   Pencil,
   Phone,
+  Send,
   Trash2,
   Upload,
   Users,
@@ -44,6 +45,7 @@ import {
 } from '../shared/types';
 import { DescriptionEditor } from './DescriptionEditor';
 import { descriptionToPlainPreview } from './descriptionHtml';
+import { SendBookingInviteDialog } from './SendBookingInviteDialog';
 
 const DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
@@ -72,6 +74,7 @@ export default function CalendarBookingPage() {
   const [tab, setTab] = useState<'events' | 'availability' | 'bookings'>(initialTab);
   const [bookingScope, setBookingScope] = useState<'upcoming' | 'past'>('upcoming');
   const [editing, setEditing] = useState<BookingEventType | 'new' | null>(null);
+  const [sendInviteFor, setSendInviteFor] = useState<BookingEventType | 'pick' | null>(null);
   const [deleting, setDeleting] = useState<BookingEventType | null>(null);
   const [cancelling, setCancelling] = useState<BookingRecord | null>(null);
 
@@ -112,13 +115,26 @@ export default function CalendarBookingPage() {
       <div className="mx-auto flex max-w-5xl flex-col gap-5 px-5 py-6">
         <PageHeader
           title="Calendar & Booking"
-          description="Set your weekly working hours, publish /book/:username/:slug links with automatic .ics invites, and manage bookings."
+          description="Set your weekly working hours, publish clean bookings.<domain> links with automatic .ics invites, and manage bookings."
           actions={
-            <Button variant="primary" size="sm" icon={<CalendarPlus className="h-4 w-4" />} onClick={() => setEditing('new')} disabled={!mailboxes.length}>
-              New Event Type
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {eventTypes.length > 0 && (
+                <Button size="sm" icon={<Send className="h-4 w-4" />} onClick={() => setSendInviteFor('pick')}>
+                  Send Booking / Invite
+                </Button>
+              )}
+              <Button variant="primary" size="sm" icon={<CalendarPlus className="h-4 w-4" />} onClick={() => setEditing('new')} disabled={!mailboxes.length}>
+                New Event Type
+              </Button>
+            </div>
           }
         />
+
+        <Alert tone="primary">
+          <strong>Custom Booking Subdomain (<code>bookings.&lt;domain&gt;</code>):</strong> To activate clean{' '}
+          <code>https://bookings.yourdomain.com/&lt;slug&gt;</code> links (plus your public directory at <code>/</code>), add a proxied DNS record (
+          <code>CNAME</code> or <code>AAAA 100::</code>) for <code>bookings.&lt;domain&gt;</code> in Cloudflare DNS pointing to your OpenInbox Worker custom domain or route. Legacy <code>/book/{username}/&lt;slug&gt;</code> links also continue working automatically.
+        </Alert>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
           <div className="flex items-center gap-1.5">
@@ -258,6 +274,9 @@ export default function CalendarBookingPage() {
                       <ExternalLink className="h-3.5 w-3.5" />
                       Preview
                     </a>
+                    <Button size="xs" icon={<Send className="h-3.5 w-3.5" />} onClick={() => setSendInviteFor(et)}>
+                      Send Invite
+                    </Button>
                     <div className="flex-1" />
                     <Button size="xs" variant="ghost" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setEditing(et)}>
                       Edit
@@ -293,6 +312,7 @@ export default function CalendarBookingPage() {
                     <div className="text-xs font-medium text-fg">{formatBookingTime(b.startTimeUtc, b.endTimeUtc, b.hostTimezone)}</div>
                     <div className="text-xs text-muted">
                       Guest: <strong className="font-medium text-fg">{b.guestName}</strong> ({b.guestEmail})
+                      {b.additionalGuests?.length > 0 && ` + ${b.additionalGuests.join(', ')}`}
                       {b.locationValue ? ` · ${b.locationValue}` : ''}
                     </div>
                     {b.guestNotes && <div className="text-xs text-muted">Notes: {b.guestNotes}</div>}
@@ -328,6 +348,20 @@ export default function CalendarBookingPage() {
             onSaved={() => {
               setEditing(null);
               refresh();
+            }}
+          />
+        )}
+
+        {sendInviteFor !== null && eventTypes.length > 0 && (
+          <SendBookingInviteDialog
+            eventTypes={eventTypes}
+            initialEventTypeId={sendInviteFor === 'pick' ? eventTypes[0]?.id : sendInviteFor.id}
+            defaultTimezone={availQ.data?.timezone}
+            onClose={() => setSendInviteFor(null)}
+            onDone={(summary) => {
+              setSendInviteFor(null);
+              refresh();
+              toast.success(summary);
             }}
           />
         )}

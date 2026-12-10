@@ -14,18 +14,24 @@ import {
   cancelBookingByToken,
   createEventType,
   createPublicBooking,
+  createPublicBookingByDomainSlug,
   deleteEventType,
   getBookingIcsByCancelToken,
   getPublicBookingByCancelToken,
+  getPublicBookingDirectory,
   getPublicEventType,
+  getPublicEventTypeByDomainSlug,
   getPublicSlots,
+  getPublicSlotsByDomainSlug,
   getUserAvailability,
   listEventTypes,
   listHostBookings,
   removeEventTypeAttachment,
   saveUserAvailability,
+  sendHostBookingInvite,
   updateEventType,
 } from './service';
+import { extractBookingsSubdomain } from './subdomain';
 
 // ── Authenticated routes (/api/booking/*) ────────────────────────────────────────────────────
 
@@ -133,6 +139,26 @@ bookingRoutes.get('/booking/bookings', async (c) => {
   return c.json({ bookings: await listHostBookings(c.env, currentUser(c), { scope }) });
 });
 
+const sendInviteSchema = z.object({
+  eventTypeId: z.number().int().positive(),
+  mode: z.enum(['send_link', 'book_now']),
+  recipients: z.array(z.string().trim().min(3).max(254)).min(1).max(20),
+  subject: z.string().max(160).optional(),
+  message: z.string().max(2000).optional(),
+  startIso: z.string().min(10).max(64).optional(),
+  guestTimezone: z.string().trim().max(80).optional(),
+  guestNotes: z.string().max(2000).optional(),
+});
+
+bookingRoutes.post('/booking/send-invite', async (c) => {
+  const input = await parseBody(c, sendInviteSchema);
+  const res = await sendHostBookingInvite(c.env, currentUser(c), {
+    ...input,
+    originUrl: new URL(c.req.url).origin,
+  });
+  return c.json(res, input.mode === 'book_now' ? 201 : 200);
+});
+
 bookingRoutes.post('/booking/bookings/:id/cancel', async (c) => {
   const input = (await c.req.json().catch(() => ({}))) as { reason?: string };
   await cancelBookingByHost(
@@ -148,6 +174,53 @@ bookingRoutes.post('/booking/bookings/:id/cancel', async (c) => {
 // ── Public routes (mounted under /api/public) ────────────────────────────────────────────────
 
 export const publicBookingRoutes = new Hono<AppBindings>();
+
+const createBookingSchema = z.object({
+  startIso: z.string().min(10).max(64),
+  guestName: z.string().trim().min(1).max(120),
+  guestEmail: z.string().trim().email().max(254),
+  guestTimezone: z.string().trim().max(80).optional(),
+  guestNotes: z.string().max(2000).optional(),
+  additionalGuests: z.array(z.string().trim().email().max(254)).max(10).optional(),
+});
+
+publicBookingRoutes.get('/book/portal', async (c) => {
+  const hostDomain = extractBookingsSubdomain(new URL(c.req.url).hostname);
+  const domain = (c.req.query('domain') ?? '').trim().toLowerCase() || hostDomain;
+  if (!domain) throw badRequest('Missing domain for booking portal.');
+  return c.json(await getPublicBookingDirectory(c.env, domain));
+});
+
+publicBookingRoutes.get('/book/domain/:domain/:slug', async (c) => {
+  return c.json(await getPublicEventTypeByDomainSlug(c.env, c.req.param('domain'), c.req.param('slug'), c.req.query('username') ?? undefined));
+});
+
+publicBookingRoutes.get('/book/domain/:domain/:slug/slots', async (c) => {
+  const from = c.req.query('from') ?? '';
+  const to = c.req.query('to') ?? '';
+  if (!from || !to) throw badRequest('Query parameters "from" and "to" (YYYY-MM-DD) are required.');
+  const slots = await getPublicSlotsByDomainSlug(
+    c.env,
+    c.req.param('domain'),
+    c.req.param('slug'),
+    from,
+    to,
+    c.req.query('username') ?? undefined,
+  );
+  return c.json({ slots });
+});
+
+publicBookingRoutes.post('/book/domain/:domain/:slug', async (c) => {
+  const input = await parseBody(c, createBookingSchema);
+  const booking = await createPublicBookingByDomainSlug(
+    c.env,
+    c.req.param('domain'),
+    c.req.param('slug'),
+    { ...input, originUrl: new URL(c.req.url).origin },
+    c.req.query('username') ?? undefined,
+  );
+  return c.json(booking, 201);
+});
 
 publicBookingRoutes.get('/book/ics/:token', async (c) => {
   const { filename, ics } = await getBookingIcsByCancelToken(c.env, c.req.param('token'));
@@ -185,14 +258,6 @@ publicBookingRoutes.get('/book/:username/:slug/slots', async (c) => {
   if (!from || !to) throw badRequest('Query parameters "from" and "to" (YYYY-MM-DD) are required.');
   const slots = await getPublicSlots(c.env, c.req.param('username'), c.req.param('slug'), from, to);
   return c.json({ slots });
-});
-
-const createBookingSchema = z.object({
-  startIso: z.string().min(10).max(64),
-  guestName: z.string().trim().min(1).max(120),
-  guestEmail: z.string().trim().email().max(254),
-  guestTimezone: z.string().trim().max(80).optional(),
-  guestNotes: z.string().max(2000).optional(),
 });
 
 publicBookingRoutes.post('/book/:username/:slug', async (c) => {

@@ -6,9 +6,14 @@ import { handleEmail } from './services/inbound';
 import { handleScheduled } from './cron';
 import { logError } from './lib/log';
 import { ensureMigrated } from './db/migrate';
+import { handleBookingsSubdomainRequest } from '../booking/worker/subdomain';
 
 export default {
-  fetch: app.fetch,
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const subRes = await handleBookingsSubdomainRequest(request, env);
+    if (subRes) return subRes;
+    return app.fetch(request, env, ctx);
+  },
 
   async email(message, env, ctx) {
     try {

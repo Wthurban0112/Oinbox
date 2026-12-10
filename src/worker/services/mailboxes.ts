@@ -20,6 +20,7 @@ export interface MailboxRow {
   custom_ai_prompt?: string;
   brand_label?: string | null;
   brand_color?: string | null;
+  default_document_bcc?: string | null;
   state: number;
   created_at: number;
 }
@@ -202,6 +203,7 @@ export async function updateMailbox(
     customAiPrompt?: string;
     brandLabel?: string | null;
     brandColor?: string;
+    defaultDocumentBcc?: string | null;
   },
 ): Promise<void> {
   const m = await getMailbox(db, id);
@@ -213,9 +215,22 @@ export async function updateMailbox(
     patch.brandColor === undefined
       ? (m.brand_color || '#3b82f6')
       : (/^#[0-9a-fA-F]{6}$/.test(patch.brandColor.trim()) ? patch.brandColor.trim().toLowerCase() : (m.brand_color || '#3b82f6'));
+  let nextDefaultDocBcc: string | null = m.default_document_bcc ?? null;
+  if (patch.defaultDocumentBcc !== undefined) {
+    const raw = (patch.defaultDocumentBcc ?? '').trim();
+    if (!raw) {
+      nextDefaultDocBcc = null;
+    } else {
+      const parsed = [...new Set(raw.split(/[,;\n]+/).map((s) => normalizeAddress(s)).filter(Boolean))];
+      for (const addr of parsed) {
+        if (!isValidAddress(addr)) throw badRequest(`Invalid BCC email address: "${addr}"`);
+      }
+      nextDefaultDocBcc = parsed.slice(0, 10).join(', ') || null;
+    }
+  }
   await run(
     db,
-    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, proactive_followup_enabled = ?, custom_ai_prompt = ?, brand_label = ?, brand_color = ? WHERE id = ?',
+    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, proactive_followup_enabled = ?, custom_ai_prompt = ?, brand_label = ?, brand_color = ?, default_document_bcc = ? WHERE id = ?',
     patch.displayName?.trim() ?? m.display_name,
     patch.kind ?? m.kind,
     patch.signature === undefined ? m.signature : await sanitizeSignature(patch.signature),
@@ -226,6 +241,7 @@ export async function updateMailbox(
     patch.customAiPrompt === undefined ? (m.custom_ai_prompt ?? '') : patch.customAiPrompt.trim().slice(0, 8000),
     nextBrandLabel,
     nextBrandColor,
+    nextDefaultDocBcc,
     id,
   );
 }
@@ -240,6 +256,7 @@ export function mailboxSettings(m: MailboxRow) {
     customAiPrompt: m.custom_ai_prompt ?? '',
     brandLabel: m.brand_label ?? '',
     brandColor: m.brand_color || '#3b82f6',
+    defaultDocumentBcc: m.default_document_bcc ?? '',
   };
 }
 

@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { Link, useParams } from 'react-router';
-import { Calendar, CheckCircle2, ChevronLeft, ChevronRight, Clock, Download, Globe, MapPin, Phone, User, Video, XCircle } from 'lucide-react';
+import { Calendar, CheckCircle2, ChevronLeft, ChevronRight, Clock, Download, Globe, MapPin, Phone, User, UserPlus, Video, X, XCircle } from 'lucide-react';
 import { errorText, get, post } from '../../web/lib/api';
 import { Button } from '../../web/components/ui/button';
 import { Field, Input, Select, Textarea } from '../../web/components/ui/form';
@@ -49,7 +49,7 @@ function LocationIcon({ type }: { type: BookingLocationType }) {
   return <Video className="h-4 w-4 shrink-0 text-faint" />;
 }
 
-export default function PublicBookPage() {
+export default function PublicBookPage({ portalDomain }: { portalDomain?: string } = {}) {
   const { username = '', slug = '' } = useParams();
 
   const detectedTz = useMemo(() => {
@@ -76,16 +76,26 @@ export default function PublicBookPage() {
 
   const [guestName, setGuestName] = useState('');
   const [guestEmail, setGuestEmail] = useState('');
+  const [showAdditionalGuests, setShowAdditionalGuests] = useState(false);
+  const [additionalGuests, setAdditionalGuests] = useState<string[]>([]);
+  const [guestDraft, setGuestDraft] = useState('');
   const [guestNotes, setGuestNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [confirmed, setConfirmed] = useState<BookingConfirmation | null>(null);
 
+  const apiBasePath = useMemo(() => {
+    if (portalDomain && !username) {
+      return `/public/book/domain/${encodeURIComponent(portalDomain)}/${encodeURIComponent(slug)}`;
+    }
+    return `/public/book/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`;
+  }, [portalDomain, username, slug]);
+
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setLoadError('');
-    get<PublicBookingEventInfo>(`/public/book/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`)
+    get<PublicBookingEventInfo>(apiBasePath)
       .then((data) => {
         if (!alive) return;
         setInfo(data);
@@ -100,7 +110,7 @@ export default function PublicBookPage() {
     return () => {
       alive = false;
     };
-  }, [username, slug]);
+  }, [apiBasePath]);
 
   const { from, to, daysInMonth, firstDow } = useMemo(() => monthRange(viewYear, viewMonth), [viewYear, viewMonth]);
 
@@ -108,7 +118,7 @@ export default function PublicBookPage() {
     if (!info) return;
     let alive = true;
     setSlotsLoading(true);
-    get<{ slots: AvailableSlot[] }>(`/public/book/${encodeURIComponent(username)}/${encodeURIComponent(slug)}/slots?from=${from}&to=${to}`)
+    get<{ slots: AvailableSlot[] }>(`${apiBasePath}/slots?from=${from}&to=${to}`)
       .then((data) => {
         if (!alive) return;
         setSlots(data.slots);
@@ -122,7 +132,7 @@ export default function PublicBookPage() {
     return () => {
       alive = false;
     };
-  }, [info, username, slug, from, to]);
+  }, [info, apiBasePath, from, to]);
 
   const slotsByDate = useMemo(() => {
     const map = new Map<string, AvailableSlot[]>();
@@ -146,18 +156,51 @@ export default function PublicBookPage() {
 
   const timezoneOptions = useMemo(() => [...new Set([detectedTz, info?.hostTimezone ?? 'UTC', ...COMMON_TIMEZONES])], [detectedTz, info?.hostTimezone]);
 
+  const commitGuestDraft = (raw: string) => {
+    const tokens = raw
+      .split(/[,;\n\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (!tokens.length) return;
+    setAdditionalGuests((prev) => {
+      const next = [...prev];
+      for (const t of tokens) {
+        if (!next.includes(t) && next.length < 10) next.push(t);
+      }
+      return next;
+    });
+    setGuestDraft('');
+  };
+
+  const onGuestDraftKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
+      e.preventDefault();
+      commitGuestDraft(guestDraft);
+    } else if (e.key === 'Backspace' && !guestDraft && additionalGuests.length > 0) {
+      setAdditionalGuests((prev) => prev.slice(0, -1));
+    }
+  };
+
   const handleBook = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedSlot) return;
     setSubmitting(true);
     setSubmitError('');
+    const mergedGuests = [...additionalGuests];
+    for (const t of guestDraft
+      .split(/[,;\n\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)) {
+      if (!mergedGuests.includes(t) && mergedGuests.length < 10) mergedGuests.push(t);
+    }
     try {
-      const res = await post<BookingConfirmation>(`/public/book/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`, {
+      const res = await post<BookingConfirmation>(apiBasePath, {
         startIso: selectedSlot.startIso,
         guestName,
         guestEmail,
         guestTimezone: guestTz,
         guestNotes,
+        ...(mergedGuests.length ? { additionalGuests: mergedGuests } : {}),
       });
       setConfirmed(res);
     } catch (err) {
@@ -234,6 +277,7 @@ export default function PublicBookPage() {
                 <User className="h-4 w-4 shrink-0 text-faint" />
                 <span>
                   {confirmed.hostName} &amp; {confirmed.guestName}
+                  {confirmed.additionalGuests?.length ? ` (+${confirmed.additionalGuests.length} guest${confirmed.additionalGuests.length === 1 ? '' : 's'})` : ''}
                 </span>
               </div>
               <div className="flex items-center gap-2 text-muted">
@@ -336,6 +380,50 @@ export default function PublicBookPage() {
                     <Field label="Email address" hint="We'll email your .ics calendar invite and cancellation link here.">
                       <Input type="email" value={guestEmail} onChange={(e) => setGuestEmail(e.target.value)} placeholder="jane@company.com" required />
                     </Field>
+                    {!showAdditionalGuests ? (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setShowAdditionalGuests(true)}
+                          className="inline-flex items-center gap-1.5 text-xs font-medium text-primary-text hover:underline"
+                        >
+                          <UserPlus className="h-3.5 w-3.5" />
+                          + Add Guests
+                        </button>
+                      </div>
+                    ) : (
+                      <Field
+                        label="Additional guests (optional)"
+                        hint="Press Enter or comma to add teammates' emails (up to 10). Everyone receives the .ics calendar invite."
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 focus-within:border-primary">
+                          {additionalGuests.map((addr) => (
+                            <Badge key={addr} tone="neutral">
+                              <span className="inline-flex items-center gap-1">
+                                {addr}
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${addr}`}
+                                  onClick={() => setAdditionalGuests((prev) => prev.filter((x) => x !== addr))}
+                                  className="rounded hover:opacity-75"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            </Badge>
+                          ))}
+                          <input
+                            type="text"
+                            value={guestDraft}
+                            onChange={(e) => setGuestDraft(e.target.value)}
+                            onKeyDown={onGuestDraftKeyDown}
+                            onBlur={() => commitGuestDraft(guestDraft)}
+                            placeholder="teammate@company.com"
+                            className="min-w-[160px] flex-1 bg-transparent py-0.5 text-[13px] text-fg outline-none placeholder:text-faint"
+                          />
+                        </div>
+                      </Field>
+                    )}
                     <Field label="Notes (optional)">
                       <Textarea rows={3} value={guestNotes} onChange={(e) => setGuestNotes(e.target.value)} placeholder="Anything you'd like to share ahead of the meeting..." />
                     </Field>

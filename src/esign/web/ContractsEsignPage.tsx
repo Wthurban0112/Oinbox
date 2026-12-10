@@ -257,6 +257,11 @@ export default function ContractsEsignPage() {
                               {r.postSignAttachmentName} ({r.postSignDeliveryMode === 'merge_into_pdf' ? 'merged' : 'attached'})
                             </Badge>
                           )}
+                          {r.bccEmails?.length > 0 && (
+                            <Badge tone="neutral">
+                              BCC: {r.bccEmails.join(', ')}
+                            </Badge>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap gap-1.5">
@@ -1019,10 +1024,20 @@ function SendRequestDialog({
   const [countersignerEmail, setCountersignerEmail] = useState(selectedMailbox?.address ?? '');
   const [signingOrder, setSigningOrder] = useState<'recipient_first' | 'sender_first'>('recipient_first');
 
+  const [bccEmails, setBccEmails] = useState(selectedMailbox?.defaultDocumentBcc ?? '');
+  const [bccEdited, setBccEdited] = useState(false);
   const [message, setMessage] = useState('');
   const [sendEmail, setSendEmail] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  const handleMailboxChange = (nextMailboxId: number) => {
+    setMailboxId(nextMailboxId);
+    const nextBox = mailboxes.find((m) => m.id === nextMailboxId);
+    if (!bccEdited) {
+      setBccEmails(nextBox?.defaultDocumentBcc ?? '');
+    }
+  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -1037,6 +1052,7 @@ function SendRequestDialog({
         countersignerName: twoParty ? countersignerName : null,
         countersignerEmail: twoParty ? countersignerEmail : null,
         signingOrder: twoParty ? signingOrder : 'recipient_first',
+        bccEmails: bccEmails.trim() || null,
         message: message.trim() || undefined,
         sendEmail,
       });
@@ -1075,7 +1091,7 @@ function SendRequestDialog({
             </Select>
           </Field>
           <Field label="Send from business mailbox">
-            <Select value={mailboxId} onChange={(e) => setMailboxId(Number(e.target.value))}>
+            <Select value={mailboxId} onChange={(e) => handleMailboxChange(Number(e.target.value))}>
               {mailboxes.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.address}
@@ -1090,6 +1106,21 @@ function SendRequestDialog({
             <Input type="email" value={signerEmail} onChange={(e) => setSignerEmail(e.target.value)} placeholder="alex@acme.com" required />
           </Field>
         </div>
+
+        <Field
+          label="BCC Recipients (optional)"
+          hint="Comma-separated emails that automatically receive a blind carbon copy of the finalized sealed PDF once all parties sign."
+        >
+          <Input
+            value={bccEmails}
+            maxLength={1000}
+            onChange={(e) => {
+              setBccEmails(e.target.value);
+              setBccEdited(true);
+            }}
+            placeholder="legal@yourcompany.com, archive@yourcompany.com"
+          />
+        </Field>
 
         <div className="space-y-3 rounded-xl border border-border bg-surface-2/40 p-3.5">
           <Checkbox

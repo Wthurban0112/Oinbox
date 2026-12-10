@@ -45,6 +45,7 @@ export interface IcsInviteInput {
   organizerEmail: string;
   attendeeName: string;
   attendeeEmail: string;
+  additionalAttendees?: Array<{ name?: string; email: string }>;
 }
 
 export function buildIcsInvite(input: IcsInviteInput): string {
@@ -71,8 +72,17 @@ export function buildIcsInvite(input: IcsInviteInput): string {
   lines.push(
     `ORGANIZER;CN="${input.organizerName.replace(/"/g, '')}":mailto:${input.organizerEmail}`,
     `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=${isCancel ? 'DECLINED' : 'ACCEPTED'};CN="${input.attendeeName.replace(/"/g, '')}":mailto:${input.attendeeEmail}`,
-    'END:VEVENT',
-    'END:VCALENDAR',
   );
+  const seen = new Set<string>([input.organizerEmail.toLowerCase(), input.attendeeEmail.toLowerCase()]);
+  for (const extra of input.additionalAttendees ?? []) {
+    const email = extra.email.trim().toLowerCase();
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    const cn = (extra.name?.trim() || email).replace(/"/g, '');
+    lines.push(
+      `ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=${isCancel ? 'DECLINED' : 'NEEDS-ACTION'};CN="${cn}":mailto:${email}`,
+    );
+  }
+  lines.push('END:VEVENT', 'END:VCALENDAR');
   return lines.map(foldIcsLine).join('\r\n') + '\r\n';
 }

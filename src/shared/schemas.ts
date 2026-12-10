@@ -88,6 +88,7 @@ export const updateMailboxSchema = z.object({
     .trim()
     .regex(/^#[0-9a-fA-F]{6}$/, 'Use a 6-digit hex color like #3b82f6.')
     .optional(),
+  defaultDocumentBcc: z.string().trim().max(500).nullable().optional(),
 });
 
 export const aliasSchema = z.object({ localPart: z.string().trim().min(1).max(64), domainId: id });

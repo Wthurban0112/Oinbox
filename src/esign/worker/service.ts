@@ -68,9 +68,43 @@ interface RequestRow {
   signed_file_key: string | null;
   document_hash_sha256: string | null;
   audit_log_json: string;
+  bcc_emails?: string | null;
   viewed_at: number | null;
   completed_at: number | null;
   created_at: number;
+}
+
+function parseBccEmails(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;\n]+/)) {
+    const addr = normalizeAddress(part);
+    if (!addr || !isValidAddress(addr) || seen.has(addr)) continue;
+    seen.add(addr);
+    out.push(addr);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+function parseBccEmailsStrict(raw: string | null | undefined): string[] {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of trimmed.split(/[,;\n]+/)) {
+    const cleaned = part.trim();
+    if (!cleaned) continue;
+    const addr = normalizeAddress(cleaned);
+    if (!isValidAddress(addr)) throw badRequest(`Invalid BCC email address: "${cleaned}"`);
+    if (!seen.has(addr)) {
+      seen.add(addr);
+      out.push(addr);
+      if (out.length >= 10) break;
+    }
+  }
+  return out;
 }
 
 interface SignerRow {
@@ -142,19 +176,24 @@ async function resolveSendableMailbox(
   db: D1Database,
   user: SessionUser,
   mailboxId?: number | null,
-): Promise<{ id: number; address: string; displayName: string }> {
+): Promise<{ id: number; address: string; displayName: string; defaultDocumentBcc: string | null }> {
   const access = await accessibleMailboxes(db, user);
   const chosenId = mailboxId ?? access.find((a) => a.canSend)?.mailboxId ?? access[0]?.mailboxId;
   if (!chosenId) throw badRequest('You need at least one mailbox before creating contracts.');
   const perm = await assertMailbox(db, user, chosenId);
   if (!perm.canSend) throw badRequest('You do not have permission to send from this mailbox.');
-  const row = await first<{ id: number; address: string; display_name: string }>(
+  const row = await first<{ id: number; address: string; display_name: string; default_document_bcc: string | null }>(
     db,
-    'SELECT id, address, display_name FROM mailboxes WHERE id = ?',
+    'SELECT id, address, display_name, default_document_bcc FROM mailboxes WHERE id = ?',
     chosenId,
   );
   if (!row) throw notFound('Mailbox not found.');
-  return { id: row.id, address: row.address, displayName: row.display_name || user.name || row.address };
+  return {
+    id: row.id,
+    address: row.address,
+    displayName: row.display_name || user.name || row.address,
+    defaultDocumentBcc: row.default_document_bcc ?? null,
+  };
 }
 
 // ── Template Manager CRUD ────────────────────────────────────────────────────────────────────
@@ -521,6 +560,7 @@ function toRequestSummary(r: JoinedRequestRow, signerRows: SignerRow[], appUrl: 
     postSignAttachmentName: r.post_sign_attachment_name ?? null,
     postSignDeliveryMode: r.post_sign_delivery_mode === 'merge_into_pdf' ? 'merge_into_pdf' : 'separate_attachment',
     postSignBookingUrl: resolveFullUrl(appUrl, r.post_sign_booking_url),
+    bccEmails: parseBccEmails(r.bcc_emails),
   };
 }
 
@@ -643,6 +683,7 @@ export async function createRequest(
     signingOrder?: 'recipient_first' | 'sender_first';
     sendEmail?: boolean;
     message?: string;
+    bccEmails?: string | null;
     ipAddress?: string;
     userAgent?: string;
     originUrl?: string;
@@ -668,6 +709,10 @@ export async function createRequest(
     throw badRequest('Please enter a valid countersigner email address.');
   }
 
+  const rawBcc = input.bccEmails !== undefined ? input.bccEmails : mailbox.defaultDocumentBcc;
+  const bccValidated = parseBccEmailsStrict(rawBcc);
+  const bccCsv = bccValidated.length ? bccValidated.join(', ') : null;
+
   const id = newId();
   const recipientToken = randomToken(32);
   const senderToken = hasCountersigner ? randomToken(32) : '';
@@ -682,7 +727,9 @@ export async function createRequest(
       actorEmail: mailbox.address,
       ipAddress: input.ipAddress ?? '',
       userAgent: (input.userAgent ?? '').slice(0, 300),
-      note: hasCountersigner ? `Two-party signing (${senderFirst ? 'sender first' : 'recipient first'})` : 'Single-party signing',
+      note:
+        (hasCountersigner ? `Two-party signing (${senderFirst ? 'sender first' : 'recipient first'})` : 'Single-party signing') +
+        (bccValidated.length ? ` · BCC: ${bccValidated.join(', ')}` : ''),
     },
   ];
 
@@ -690,10 +737,10 @@ export async function createRequest(
     db
       .prepare(
         `INSERT INTO signature_requests
-          (id, template_id, user_id, mailbox_id, signer_name, signer_email, signing_token, status, audit_log_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+          (id, template_id, user_id, mailbox_id, signer_name, signer_email, signing_token, status, audit_log_json, bcc_emails, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
-      .bind(id, tpl.id, user.id, mailbox.id, signerName, signerEmail, recipientToken, JSON.stringify(auditLog), now),
+      .bind(id, tpl.id, user.id, mailbox.id, signerName, signerEmail, recipientToken, JSON.stringify(auditLog), bccCsv, now),
     db
       .prepare(
         `INSERT INTO signature_request_signers
@@ -885,14 +932,21 @@ export async function createBookingLinkedSignatureRequest(
     },
   ];
 
+  const mbRow = await first<{ default_document_bcc: string | null }>(
+    db,
+    'SELECT default_document_bcc FROM mailboxes WHERE id = ?',
+    params.mailboxId,
+  ).catch(() => null);
+  const bccCsv = parseBccEmails(mbRow?.default_document_bcc).join(', ') || null;
+
   await db.batch([
     db
       .prepare(
         `INSERT INTO signature_requests
-          (id, template_id, user_id, mailbox_id, signer_name, signer_email, signing_token, status, audit_log_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+          (id, template_id, user_id, mailbox_id, signer_name, signer_email, signing_token, status, audit_log_json, bcc_emails, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
-      .bind(id, tpl.id, params.userId, params.mailboxId, signerName, signerEmail, recipientToken, JSON.stringify(auditLog), now),
+      .bind(id, tpl.id, params.userId, params.mailboxId, signerName, signerEmail, recipientToken, JSON.stringify(auditLog), bccCsv, now),
     db
       .prepare(
         `INSERT INTO signature_request_signers
@@ -1402,19 +1456,26 @@ export async function completePublicSigning(
     )}</p>
   </div>`;
 
-  // Deliver to all unique parties (every signer + sender's business mailbox)
+  // Deliver to all unique parties (every signer + sender's business mailbox) plus optional BCC archive recipients
   const recipients = new Map<string, { name: string; address: string }>();
   for (const s of signerSummaries) {
     recipients.set(normalizeAddress(s.signerEmail), { name: s.signerName, address: s.signerEmail });
   }
   recipients.set(normalizeAddress(req.mailbox_address), { name: req.sender_name, address: req.mailbox_address });
 
+  const bccList = parseBccEmails(req.bcc_emails)
+    .filter((addr) => !recipients.has(addr))
+    .map((address) => ({ name: '', address }));
+
+  const recipientValues = [...recipients.values()];
   const results = await Promise.all(
-    [...recipients.values()].map((recip) =>
+    recipientValues.map((recip, idx) =>
       sendTransactionalEmail(env, {
         mailboxId: req.mailbox_id,
         from: { name: req.sender_name, address: req.mailbox_address },
         to: [recip],
+        // Include BCC archive/legal recipients on the first dispatch so each BCC address gets exactly one sealed copy.
+        bcc: idx === 0 ? bccList : [],
         subject: `Completed: ${req.template_title} (${documentId})`,
         text: textLines.join('\n'),
         html: htmlBody,
@@ -1428,7 +1489,7 @@ export async function completePublicSigning(
     mailboxId: req.mailbox_id,
     eventType: 'document.signed',
     title: `${req.template_title} Signed & Sealed`,
-    description: `Signed by ${partyList} · SHA-256 certificate ready`,
+    description: `Signed by ${partyList} · SHA-256 certificate ready${bccList.length ? ` · BCC sent to ${bccList.length}` : ''}`,
     actionUrl: '/esign',
   });
 

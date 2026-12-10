@@ -28,6 +28,7 @@ interface BoxSettings {
   customAiPrompt: string;
   brandLabel?: string | null;
   brandColor?: string;
+  defaultDocumentBcc?: string | null;
   displayName: string;
   destinations: { address: string; verified: boolean }[];
 }
@@ -173,6 +174,18 @@ function Signature({ box }: { box: Mailbox }) {
               </div>
             </Field>
           </div>
+          <Field
+            label="Default E-Sign Document BCC (Optional)"
+            hint="Comma-separated archive/legal emails automatically pre-filled as BCC when sending contracts from this business mailbox (e.g. legal@company.com, archive@company.com)."
+          >
+            <Input
+              value={s.defaultDocumentBcc ?? ''}
+              maxLength={500}
+              onChange={(e) => setS({ ...s, defaultDocumentBcc: e.target.value })}
+              placeholder="legal@yourcompany.com, archive@yourcompany.com"
+              disabled={!box.canSend}
+            />
+          </Field>
           <div className="flex justify-end">
             <Button
               variant="primary"
@@ -181,7 +194,11 @@ function Signature({ box }: { box: Mailbox }) {
               onClick={() =>
                 save(
                   'brand',
-                  { brandLabel: (s.brandLabel ?? '').trim() || null, brandColor: preview.color },
+                  {
+                    brandLabel: (s.brandLabel ?? '').trim() || null,
+                    brandColor: preview.color,
+                    defaultDocumentBcc: (s.defaultDocumentBcc ?? '').trim() || null,
+                  },
                   'Business identity saved',
                 )
               }

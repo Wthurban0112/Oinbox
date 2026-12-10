@@ -44,6 +44,7 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         guest_email TEXT NOT NULL,
         guest_notes TEXT NOT NULL DEFAULT '',
         guest_timezone TEXT NOT NULL DEFAULT 'UTC',
+        additional_guests TEXT NOT NULL DEFAULT '[]',
         start_time_utc INTEGER NOT NULL,
         end_time_utc INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
@@ -78,6 +79,18 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
     if (!cols.has('linked_signature_template_id')) {
       await db
         .prepare('ALTER TABLE booking_event_types ADD COLUMN linked_signature_template_id TEXT')
+        .run()
+        .catch(() => undefined);
+    }
+  }
+
+  // Backfill additional_guests on existing live bookings tables.
+  const bookingInfo = await db.prepare('PRAGMA table_info(bookings)').all<{ name: string }>();
+  if (bookingInfo.results?.length) {
+    const bCols = new Set(bookingInfo.results.map((c) => c.name));
+    if (!bCols.has('additional_guests')) {
+      await db
+        .prepare("ALTER TABLE bookings ADD COLUMN additional_guests TEXT NOT NULL DEFAULT '[]'")
         .run()
         .catch(() => undefined);
     }

@@ -98,6 +98,7 @@ export interface SignatureRequest {
   postSignAttachmentName: string | null;
   postSignDeliveryMode: PostSignDeliveryMode;
   postSignBookingUrl: string | null;
+  bccEmails: string[];
 }
 
 export interface FieldSubmissionValue {

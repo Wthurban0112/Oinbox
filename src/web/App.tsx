@@ -18,8 +18,17 @@ const SettingsPage = lazy(() => import('./pages/settings/SettingsPage'));
 const CalendarBookingPage = lazy(() => import('../booking/web/CalendarBookingPage'));
 const ContractsEsignPage = lazy(() => import('../esign/web/ContractsEsignPage'));
 const PublicBookPage = lazy(() => import('../booking/web/PublicBookPage'));
+const PublicBookingDirectoryPage = lazy(() => import('../booking/web/PublicBookingDirectoryPage'));
 const PublicCancelPage = lazy(() => import('../booking/web/PublicCancelPage'));
 const PublicSignPage = lazy(() => import('../esign/web/PublicSignPage'));
+
+function getBookingsPortalDomain(): string | null {
+  if (typeof window === 'undefined') return null;
+  const host = window.location.hostname.toLowerCase();
+  if (!host.startsWith('bookings.')) return null;
+  const domain = host.slice('bookings.'.length);
+  return domain.includes('.') ? domain : null;
+}
 
 function AuthenticatedApp() {
   const { data: session, isLoading, error, refetch } = useSession();
@@ -72,6 +81,23 @@ function AuthenticatedApp() {
 
 export function App() {
   const loc = useLocation();
+  const bookingsDomain = getBookingsPortalDomain();
+  if (bookingsDomain) {
+    return (
+      <Suspense fallback={<PageSpinner />}>
+        <Routes>
+          <Route path="/" element={<PublicBookingDirectoryPage domain={bookingsDomain} />} />
+          <Route path="/cancel/:cancel_token" element={<PublicCancelPage />} />
+          <Route path="/book/cancel/:cancel_token" element={<PublicCancelPage />} />
+          <Route path="/sign/:signing_token" element={<PublicSignPage />} />
+          <Route path="/book/:username/:slug" element={<PublicBookPage />} />
+          <Route path="/:username/:slug" element={<PublicBookPage />} />
+          <Route path="/:slug" element={<PublicBookPage portalDomain={bookingsDomain} />} />
+          <Route path="*" element={<PublicBookingDirectoryPage domain={bookingsDomain} />} />
+        </Routes>
+      </Suspense>
+    );
+  }
   if (loc.pathname.startsWith('/book/') || loc.pathname.startsWith('/sign/')) {
     return (
       <Suspense fallback={<PageSpinner />}>
