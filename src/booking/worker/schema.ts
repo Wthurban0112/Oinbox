@@ -19,6 +19,8 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         is_active INTEGER NOT NULL DEFAULT 1,
         attachments_json TEXT NOT NULL DEFAULT '[]',
         linked_signature_template_id TEXT,
+        sender_mode TEXT NOT NULL DEFAULT 'user' CHECK (sender_mode IN ('user', 'company')),
+        company_sender_prefix TEXT NOT NULL DEFAULT 'booking+invite',
         created_at INTEGER NOT NULL,
         UNIQUE (user_id, slug)
       )`,
@@ -45,6 +47,8 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         guest_notes TEXT NOT NULL DEFAULT '',
         guest_timezone TEXT NOT NULL DEFAULT 'UTC',
         additional_guests TEXT NOT NULL DEFAULT '[]',
+        sender_mode TEXT NOT NULL DEFAULT 'user',
+        company_sender_prefix TEXT NOT NULL DEFAULT 'booking+invite',
         start_time_utc INTEGER NOT NULL,
         end_time_utc INTEGER NOT NULL,
         status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'cancelled')),
@@ -66,7 +70,7 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
     db.prepare('CREATE INDEX IF NOT EXISTS idx_bookings_event_type ON bookings(event_type_id, start_time_utc)'),
   ]);
 
-  // Backwards-compatible column safeguard for existing live D1 databases created before migration 0015.
+  // Backwards-compatible column safeguard for existing live D1 databases.
   const { results } = await db.prepare('PRAGMA table_info(booking_event_types)').all<{ name: string }>();
   if (results?.length) {
     const cols = new Set(results.map((c) => c.name));
@@ -82,15 +86,39 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         .run()
         .catch(() => undefined);
     }
+    if (!cols.has('sender_mode')) {
+      await db
+        .prepare("ALTER TABLE booking_event_types ADD COLUMN sender_mode TEXT NOT NULL DEFAULT 'user'")
+        .run()
+        .catch(() => undefined);
+    }
+    if (!cols.has('company_sender_prefix')) {
+      await db
+        .prepare("ALTER TABLE booking_event_types ADD COLUMN company_sender_prefix TEXT NOT NULL DEFAULT 'booking+invite'")
+        .run()
+        .catch(() => undefined);
+    }
   }
 
-  // Backfill additional_guests on existing live bookings tables.
+  // Backfill additional_guests and sender identity columns on existing live bookings tables.
   const bookingInfo = await db.prepare('PRAGMA table_info(bookings)').all<{ name: string }>();
   if (bookingInfo.results?.length) {
     const bCols = new Set(bookingInfo.results.map((c) => c.name));
     if (!bCols.has('additional_guests')) {
       await db
         .prepare("ALTER TABLE bookings ADD COLUMN additional_guests TEXT NOT NULL DEFAULT '[]'")
+        .run()
+        .catch(() => undefined);
+    }
+    if (!bCols.has('sender_mode')) {
+      await db
+        .prepare("ALTER TABLE bookings ADD COLUMN sender_mode TEXT NOT NULL DEFAULT 'user'")
+        .run()
+        .catch(() => undefined);
+    }
+    if (!bCols.has('company_sender_prefix')) {
+      await db
+        .prepare("ALTER TABLE bookings ADD COLUMN company_sender_prefix TEXT NOT NULL DEFAULT 'booking+invite'")
         .run()
         .catch(() => undefined);
     }

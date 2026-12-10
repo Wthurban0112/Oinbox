@@ -1,6 +1,8 @@
 // Shared types and constants for the modular OpenInbox Scheduling & Booking feature.
 
 export type BookingLocationType = 'custom_link' | 'phone' | 'in_person';
+export type BookingSenderMode = 'user' | 'company';
+export const DEFAULT_COMPANY_SENDER_PREFIX = 'booking+invite';
 
 export const BOOKING_LOCATION_LABELS: Record<BookingLocationType, string> = {
   custom_link: 'Video / Custom Link',
@@ -56,6 +58,7 @@ export interface BookingEventType {
   userId: number;
   mailboxId: number;
   mailboxAddress: string;
+  mailboxBrandLabel: string | null;
   hostName: string;
   username: string;
   slug: string;
@@ -65,6 +68,8 @@ export interface BookingEventType {
   locationType: BookingLocationType;
   locationValue: string;
   isActive: boolean;
+  senderMode: BookingSenderMode;
+  companySenderPrefix: string;
   attachments: BookingEventAttachment[];
   linkedSignatureTemplateId: string | null;
   linkedSignatureTemplateTitle: string | null;
@@ -88,6 +93,8 @@ export interface BookingRecord {
   guestNotes: string;
   guestTimezone: string;
   additionalGuests: string[];
+  senderMode: BookingSenderMode;
+  companySenderPrefix: string;
   startTimeUtc: number;
   endTimeUtc: number;
   startIso: string;

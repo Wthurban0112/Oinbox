@@ -58,6 +58,8 @@ const eventTypeSchema = z.object({
   locationType: z.enum(['custom_link', 'phone', 'in_person']).optional(),
   locationValue: z.string().max(500).optional(),
   isActive: z.boolean().optional(),
+  senderMode: z.enum(['user', 'company']).optional(),
+  companySenderPrefix: z.string().trim().max(64).optional(),
   linkedSignatureTemplateId: z.string().trim().max(64).nullable().optional(),
 });
 
@@ -148,6 +150,8 @@ const sendInviteSchema = z.object({
   startIso: z.string().min(10).max(64).optional(),
   guestTimezone: z.string().trim().max(80).optional(),
   guestNotes: z.string().max(2000).optional(),
+  senderMode: z.enum(['user', 'company']).optional(),
+  companySenderPrefix: z.string().trim().max(64).optional(),
 });
 
 bookingRoutes.post('/booking/send-invite', async (c) => {

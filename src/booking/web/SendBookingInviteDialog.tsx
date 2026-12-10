@@ -1,13 +1,20 @@
 // Host modal inside Calendar & Booking to send a booking link OR book & email confirmed .ics
 // calendar invites immediately to multiple recipients at once.
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { CalendarCheck2, Link2, Send, Users, X } from 'lucide-react';
 import { errorText, post } from '../../web/lib/api';
 import { Button } from '../../web/components/ui/button';
 import { Field, Input, Select, Textarea } from '../../web/components/ui/form';
 import { Alert, Badge } from '../../web/components/ui/misc';
 import { Dialog } from '../../web/components/ui/overlay';
-import { COMMON_TIMEZONES, type BookingConfirmation, type BookingEventType } from '../shared/types';
+import {
+  COMMON_TIMEZONES,
+  DEFAULT_COMPANY_SENDER_PREFIX,
+  type BookingConfirmation,
+  type BookingEventType,
+  type BookingSenderMode,
+} from '../shared/types';
+import { SenderIdentityField } from './SenderIdentityField';
 
 function defaultLocalDateTime(): { date: string; time: string } {
   const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
@@ -37,8 +44,13 @@ export function SendBookingInviteDialog({
   onClose: () => void;
   onDone: (summary: string) => void;
 }) {
-  const [eventTypeId, setEventTypeId] = useState<number>(initialEventTypeId ?? eventTypes[0]?.id ?? 0);
+  const initialEvent = eventTypes.find((et) => et.id === initialEventTypeId) ?? eventTypes[0];
+  const [eventTypeId, setEventTypeId] = useState<number>(initialEvent?.id ?? 0);
   const [mode, setMode] = useState<'send_link' | 'book_now'>('send_link');
+  const [senderMode, setSenderMode] = useState<BookingSenderMode>(initialEvent?.senderMode ?? 'user');
+  const [companySenderPrefix, setCompanySenderPrefix] = useState<string>(
+    initialEvent?.companySenderPrefix ?? DEFAULT_COMPANY_SENDER_PREFIX,
+  );
 
   const [recipients, setRecipients] = useState<string[]>([]);
   const [recipientDraft, setRecipientDraft] = useState('');
@@ -54,6 +66,14 @@ export function SendBookingInviteDialog({
   const [error, setError] = useState('');
 
   const selectedEvent = eventTypes.find((et) => et.id === eventTypeId) ?? eventTypes[0];
+
+  // Sync default sender identity whenever the host switches Event Types in the modal.
+  useEffect(() => {
+    if (!selectedEvent) return;
+    setSenderMode(selectedEvent.senderMode ?? 'user');
+    setCompanySenderPrefix(selectedEvent.companySenderPrefix ?? DEFAULT_COMPANY_SENDER_PREFIX);
+  }, [selectedEvent]);
+
   const tzOptions = useMemo(
     () => [...new Set([defaultTimezone || 'UTC', ...COMMON_TIMEZONES])],
     [defaultTimezone],
@@ -128,6 +148,8 @@ export function SendBookingInviteDialog({
         startIso,
         guestTimezone,
         guestNotes: mode === 'book_now' ? message.trim() || undefined : undefined,
+        senderMode,
+        companySenderPrefix: senderMode === 'company' ? (companySenderPrefix.trim() || DEFAULT_COMPANY_SENDER_PREFIX) : undefined,
       });
 
       if (res.failedRecipients.length > 0 && res.sentCount === 0) {
@@ -203,6 +225,18 @@ export function SendBookingInviteDialog({
             </div>
           </button>
         </div>
+
+        {selectedEvent && (
+          <SenderIdentityField
+            senderMode={senderMode}
+            onSenderModeChange={setSenderMode}
+            companySenderPrefix={companySenderPrefix}
+            onCompanySenderPrefixChange={setCompanySenderPrefix}
+            mailboxAddress={selectedEvent.mailboxAddress}
+            hostName={selectedEvent.hostName}
+            brandLabel={selectedEvent.mailboxBrandLabel}
+          />
+        )}
 
         <Field
           label="Recipients"
