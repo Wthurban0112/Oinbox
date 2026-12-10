@@ -12,6 +12,7 @@ import { Button, IconButton } from '../../components/ui/button';
 import { Checkbox, Field, Input, Select } from '../../components/ui/form';
 import { Alert, Card, EmptyState, IconTile, PageHeader, PageSpinner } from '../../components/ui/misc';
 import { ConfirmDialog, Dialog, Menu, MenuItem } from '../../components/ui/overlay';
+import { DomainBrandingDialog } from '../../../branding/web/DomainBrandingDialog';
 
 export function DomainsPage() {
   const domains = useQuery({ queryKey: ['admin', 'domains'], queryFn: () => get<DomainInfo[]>('/admin/domains') });
@@ -102,6 +103,7 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
   const [running, setRunning] = useState(false);
   const [appDomain, setAppDomain] = useState(false);
   const [logoOpen, setLogoOpen] = useState(false);
+  const [brandingOpen, setBrandingOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [showHealth, setShowHealth] = useState(false);
   const health = d.health;
@@ -254,11 +256,25 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
             </div>
           )}
         </Field>
-        <Field label="Sender logo" hint="Shown next to your mail in mail apps that support BIMI.">
+        <Field label="Sender logo (BIMI)" hint="Shown next to your mail in mail apps that support BIMI.">
           <div className="flex items-center gap-2.5">
             {d.logoUpdatedAt && <img src={`/api/bimi/${d.name}/logo-${d.logoUpdatedAt}.svg`} alt="" className="h-9 w-9 rounded-md border border-border bg-white object-contain" />}
             <Button size="sm" icon={d.logoUpdatedAt ? undefined : <ImageUp />} onClick={() => setLogoOpen(true)}>
               {d.logoUpdatedAt ? 'Change' : 'Add a logo'}
+            </Button>
+          </div>
+        </Field>
+        <Field label="Company logo (Booking & PDFs)" hint="Replaces the OpenInbox logo on Booking pages, invite emails, signing portals, and PDFs for this domain.">
+          <div className="flex items-center gap-2.5">
+            {d.companyLogoUpdatedAt && (
+              <img
+                src={`/api/public/brand/${encodeURIComponent(d.name)}/logo?v=${d.companyLogoUpdatedAt}`}
+                alt={d.companyName || d.name}
+                className="h-9 max-w-[120px] rounded-md border border-border bg-white px-1.5 object-contain"
+              />
+            )}
+            <Button size="sm" icon={d.companyLogoUpdatedAt ? undefined : <ImageUp />} onClick={() => setBrandingOpen(true)}>
+              {d.companyLogoUpdatedAt ? 'Change' : 'Customize logo'}
             </Button>
           </div>
         </Field>
@@ -290,6 +306,15 @@ function DomainCard({ domain: d, mailboxes, providers, onChanged }: { domain: Do
           domain={d}
           onClose={() => {
             setLogoOpen(false);
+            onChanged();
+          }}
+        />
+      )}
+      {brandingOpen && (
+        <DomainBrandingDialog
+          domain={d}
+          onClose={() => {
+            setBrandingOpen(false);
             onChanged();
           }}
         />

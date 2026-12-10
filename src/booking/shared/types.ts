@@ -120,6 +120,8 @@ export interface PublicBookingEventInfo {
   hostTimezone: string;
   enabledDays: number[];
   instanceName: string;
+  brandName?: string | null;
+  brandLogoUrl?: string | null;
 }
 
 export interface BookingConfirmation {
@@ -164,4 +166,6 @@ export interface PublicCancelBookingInfo {
   endTimeUtc: number;
   status: 'confirmed' | 'cancelled';
   instanceName: string;
+  brandName?: string | null;
+  brandLogoUrl?: string | null;
 }

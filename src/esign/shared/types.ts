@@ -141,6 +141,8 @@ export interface PublicSigningRequest {
   createdAt: number;
   pdfUrl: string;
   instanceName: string;
+  brandName?: string | null;
+  brandLogoUrl?: string | null;
   postSignBookingUrl: string | null;
   postSignMessage: string;
   postSignAttachmentName: string | null;

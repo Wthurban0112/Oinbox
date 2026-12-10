@@ -17,6 +17,7 @@ import { labelChip, labelDot } from '../mail/labels';
 import { BRAND_COLOR_PRESETS, BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 import { KnowledgeBaseSettings } from '../../../knowledge/web/KnowledgeBaseSettings';
 import { FolderRulesSettings } from '../../../folders/web/FolderRulesSettings';
+import { DomainBrandingCard } from '../../../branding/web/DomainBrandingCard';
 
 interface BoxSettings {
   signature: string;
@@ -190,6 +191,8 @@ function Signature({ box }: { box: Mailbox }) {
           </div>
         </div>
       </Card>
+
+      <DomainBrandingCard box={box} />
 
       <Card>
         <CardHeader icon={<PenLine className="h-5 w-5" />} title="Name and signature" description={box.canSend ? undefined : 'You can read this inbox but not send from it.'} />

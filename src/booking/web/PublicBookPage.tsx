@@ -89,6 +89,7 @@ export default function PublicBookPage() {
       .then((data) => {
         if (!alive) return;
         setInfo(data);
+        document.title = `${data.title} · ${data.brandName || data.instanceName}`;
         setLoading(false);
       })
       .catch((e) => {
@@ -194,13 +195,19 @@ export default function PublicBookPage() {
   const daySlots = selectedDate ? (slotsByDate.get(selectedDate) ?? []) : [];
   const locationDisplay = info.locationValue || BOOKING_LOCATION_LABELS[info.locationType];
 
+  const displayBrand = info.brandName || info.instanceName;
+
   return (
     <div className="min-h-screen bg-bg px-4 py-8 sm:py-12">
       <div className="mx-auto max-w-4xl">
-        <div className="mb-5 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <LogoMark size={22} />
-            <span>{info.instanceName}</span>
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5 text-sm font-semibold">
+            {info.brandLogoUrl ? (
+              <img src={info.brandLogoUrl} alt={displayBrand} className="h-8 max-w-[180px] w-auto shrink-0 rounded object-contain" />
+            ) : (
+              <LogoMark size={22} />
+            )}
+            <span className="truncate">{displayBrand}</span>
           </div>
           <Badge tone="neutral">Calendar &amp; Booking</Badge>
         </div>

@@ -28,6 +28,7 @@ import { activityRoutes } from '../activity/routes';
 import { crmRoutes } from '../crm/routes';
 import { knowledgeRoutes } from '../knowledge/routes';
 import { folderRoutes } from '../folders/routes';
+import { brandingRoutes } from '../branding/routes';
 
 export const app = new Hono<AppBindings>().basePath('/api');
 
@@ -118,3 +119,4 @@ app.route('/', activityRoutes);
 app.route('/', crmRoutes);
 app.route('/', knowledgeRoutes);
 app.route('/', folderRoutes);
+app.route('/', brandingRoutes);

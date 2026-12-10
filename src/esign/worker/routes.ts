@@ -130,6 +130,7 @@ esignRoutes.post('/esign/requests', async (c) => {
     ...input,
     ipAddress: clientIp(c),
     userAgent: c.req.header('user-agent') ?? '',
+    originUrl: new URL(c.req.url).origin,
   });
   return c.json(res, 201);
 });
@@ -143,6 +144,7 @@ esignRoutes.post('/esign/requests/:id/resend', async (c) => {
     await resendRequestEmail(c.env, currentUser(c), intParam(c, 'id'), {
       ipAddress: clientIp(c),
       userAgent: c.req.header('user-agent') ?? '',
+      originUrl: new URL(c.req.url).origin,
     }),
   );
 });
@@ -208,6 +210,7 @@ publicEsignRoutes.post('/sign/:token', async (c) => {
       ...input,
       ipAddress: clientIp(c),
       userAgent: c.req.header('user-agent') ?? '',
+      originUrl: new URL(c.req.url).origin,
     }),
   );
 });

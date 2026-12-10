@@ -29,6 +29,7 @@ import {
 } from '../shared/types';
 import { descriptionHtmlToPlainText } from '../shared/description';
 import { logActivity } from '../../activity/logger';
+import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
 import { createBookingLinkedSignatureRequest } from '../../esign/worker/service';
 import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
 import { buildIcsInvite } from './ics';
@@ -591,6 +592,10 @@ export async function getPublicEventType(env: Env, username: string, slug: strin
   const settings = await loadSettings(env.DB);
   const ev = await resolvePublicEvent(env.DB, username, slug);
   const avail = await loadUserAvailabilityInternal(env.DB, ev.user_id);
+  const brand = await resolveDomainBrandForMailbox(env.DB, ev.mailbox_id, {
+    appUrl: settings.appUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
   return {
     id: ev.id,
     username: usernameFromEmail(ev.user_email),
@@ -605,6 +610,8 @@ export async function getPublicEventType(env: Env, username: string, slug: strin
     hostTimezone: avail.timezone,
     enabledDays: avail.days.filter((d) => d.isEnabled).map((d) => d.dayOfWeek),
     instanceName: settings.instanceName,
+    brandName: brand.companyName,
+    brandLogoUrl: brand.logoPath,
   };
 }
 
@@ -665,6 +672,7 @@ export async function createPublicBooking(
     guestEmail: string;
     guestTimezone?: string;
     guestNotes?: string;
+    originUrl?: string;
   },
 ): Promise<BookingConfirmation> {
   const db = env.DB;
@@ -824,7 +832,15 @@ export async function createPublicBooking(
       </div>`
     : '';
 
+  const brand = await resolveDomainBrandForMailbox(db, ev.mailbox_id, {
+    appUrl: settings.appUrl,
+    originUrl: input.originUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
+  const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
+
   const guestHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+    ${brandHeaderHtml}
     <p>Hi ${escapeHtml(guestName)},</p>
     <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(ev.host_name)} is confirmed.</p>
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
@@ -939,6 +955,10 @@ export async function getPublicBookingByCancelToken(env: Env, cancelToken: strin
   const settings = await loadSettings(env.DB);
   const row = await loadBookingWithHostByToken(env.DB, cancelToken);
   if (!row) throw notFound('Booking not found.');
+  const brand = await resolveDomainBrandForMailbox(env.DB, row.mailbox_id, {
+    appUrl: settings.appUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
   return {
     id: row.id,
     eventTypeTitle: row.et_title,
@@ -952,19 +972,22 @@ export async function getPublicBookingByCancelToken(env: Env, cancelToken: strin
     endTimeUtc: row.end_time_utc,
     status: row.status,
     instanceName: settings.instanceName,
+    brandName: brand.companyName,
+    brandLogoUrl: brand.logoPath,
   };
 }
 
 export async function getBookingIcsByCancelToken(env: Env, cancelToken: string): Promise<{ filename: string; ics: string }> {
   const row = await loadBookingWithHostByToken(env.DB, cancelToken);
   if (!row) throw notFound('Booking invite not found.');
+  const brand = await resolveDomainBrandForMailbox(env.DB, row.mailbox_id);
   const eventDescriptionPlain = descriptionHtmlToPlainText(row.et_description);
   const icsDescription = [
     eventDescriptionPlain,
     row.guest_notes ? `Notes: ${row.guest_notes}` : '',
   ]
     .filter(Boolean)
-    .join('\n\n') || `Scheduled via OpenInbox with ${row.host_name}`;
+    .join('\n\n') || (brand.hasCustomBrand ? `Scheduled with ${row.host_name} (${brand.companyName})` : `Scheduled via OpenInbox with ${row.host_name}`);
   const ics = buildIcsInvite({
     uid: bookingUid(row.id, row.mailbox_address),
     method: row.status === 'cancelled' ? 'CANCEL' : 'REQUEST',
@@ -982,9 +1005,15 @@ export async function getBookingIcsByCancelToken(env: Env, cancelToken: string):
   return { filename: 'invite.ics', ics };
 }
 
-async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string): Promise<void> {
+async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string, originUrl?: string): Promise<void> {
   if (row.status === 'cancelled') return;
   await run(env.DB, "UPDATE bookings SET status = 'cancelled' WHERE id = ?", row.id);
+  const settings = await loadSettings(env.DB);
+  const brand = await resolveDomainBrandForMailbox(env.DB, row.mailbox_id, {
+    appUrl: settings.appUrl,
+    originUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
 
   const locationDisplay = formatLocationDisplay(row.et_location_type, row.et_location_value);
   const friendlyTime = formatFriendlyRange(row.start_time_utc, row.end_time_utc, row.guest_timezone || 'UTC');
@@ -1010,6 +1039,12 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string): 
   };
 
   const text = `The booking "${row.et_title}" scheduled for ${friendlyTime} has been cancelled.${reason?.trim() ? `\n\nReason: ${reason.trim()}` : ''}`;
+  const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
+  const guestCancelHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+    ${brandHeaderHtml}
+    <p>The booking <strong>${escapeHtml(row.et_title)}</strong> scheduled for ${escapeHtml(friendlyTime)} has been cancelled.</p>
+    ${reason?.trim() ? `<p><strong>Reason:</strong> ${escapeHtml(reason.trim())}</p>` : ''}
+  </div>`;
   await Promise.all([
     sendTransactionalEmail(env, {
       mailboxId: row.mailbox_id,
@@ -1017,6 +1052,7 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string): 
       to: [{ name: row.guest_name, address: row.guest_email }],
       subject: `Cancelled: ${row.et_title} (${friendlyTime})`,
       text,
+      html: guestCancelHtml,
       attachments: [icsAttachment],
     }),
     sendTransactionalEmail(env, {
@@ -1039,13 +1075,13 @@ async function executeCancel(env: Env, row: JoinedBookingRow, reason?: string): 
   });
 }
 
-export async function cancelBookingByToken(env: Env, cancelToken: string, reason?: string): Promise<void> {
+export async function cancelBookingByToken(env: Env, cancelToken: string, reason?: string, originUrl?: string): Promise<void> {
   const row = await loadBookingWithHostByToken(env.DB, cancelToken);
   if (!row) throw notFound('Booking not found.');
-  await executeCancel(env, row, reason);
+  await executeCancel(env, row, reason, originUrl);
 }
 
-export async function cancelBookingByHost(env: Env, user: SessionUser, bookingId: number, reason?: string): Promise<void> {
+export async function cancelBookingByHost(env: Env, user: SessionUser, bookingId: number, reason?: string, originUrl?: string): Promise<void> {
   const row = await first<JoinedBookingRow>(
     env.DB,
     `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.duration_minutes AS et_duration,
@@ -1061,7 +1097,7 @@ export async function cancelBookingByHost(env: Env, user: SessionUser, bookingId
     user.id,
   );
   if (!row) throw notFound('Booking not found.');
-  await executeCancel(env, row, reason);
+  await executeCancel(env, row, reason, originUrl);
 }
 
 // ── Host Bookings List ───────────────────────────────────────────────────────────────────────

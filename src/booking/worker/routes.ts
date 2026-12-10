@@ -135,7 +135,13 @@ bookingRoutes.get('/booking/bookings', async (c) => {
 
 bookingRoutes.post('/booking/bookings/:id/cancel', async (c) => {
   const input = (await c.req.json().catch(() => ({}))) as { reason?: string };
-  await cancelBookingByHost(c.env, currentUser(c), intParam(c, 'id'), typeof input?.reason === 'string' ? input.reason : undefined);
+  await cancelBookingByHost(
+    c.env,
+    currentUser(c),
+    intParam(c, 'id'),
+    typeof input?.reason === 'string' ? input.reason : undefined,
+    new URL(c.req.url).origin,
+  );
   return c.json({ ok: true });
 });
 
@@ -160,7 +166,12 @@ publicBookingRoutes.get('/book/cancel/:token', async (c) => {
 
 publicBookingRoutes.post('/book/cancel/:token', async (c) => {
   const input = (await c.req.json().catch(() => ({}))) as { reason?: string };
-  await cancelBookingByToken(c.env, c.req.param('token'), typeof input?.reason === 'string' ? input.reason : undefined);
+  await cancelBookingByToken(
+    c.env,
+    c.req.param('token'),
+    typeof input?.reason === 'string' ? input.reason : undefined,
+    new URL(c.req.url).origin,
+  );
   return c.json({ ok: true });
 });
 
@@ -186,6 +197,9 @@ const createBookingSchema = z.object({
 
 publicBookingRoutes.post('/book/:username/:slug', async (c) => {
   const input = await parseBody(c, createBookingSchema);
-  const booking = await createPublicBooking(c.env, c.req.param('username'), c.req.param('slug'), input);
+  const booking = await createPublicBooking(c.env, c.req.param('username'), c.req.param('slug'), {
+    ...input,
+    originUrl: new URL(c.req.url).origin,
+  });
   return c.json(booking, 201);
 });

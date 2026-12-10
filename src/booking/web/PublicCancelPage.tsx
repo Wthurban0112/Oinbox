@@ -36,6 +36,7 @@ export default function PublicCancelPage() {
       .then((data) => {
         if (!alive) return;
         setInfo(data);
+        document.title = `Cancel ${data.eventTypeTitle} · ${data.brandName || data.instanceName}`;
         setDone(data.status === 'cancelled');
         setLoading(false);
       })
@@ -84,12 +85,18 @@ export default function PublicCancelPage() {
     );
   }
 
+  const displayBrand = info.brandName || info.instanceName;
+
   return (
     <div className="min-h-screen bg-bg px-4 py-12">
       <div className="mx-auto max-w-lg">
-        <div className="mb-5 flex items-center gap-2 text-sm font-semibold">
-          <LogoMark size={22} />
-          <span>{info.instanceName}</span>
+        <div className="mb-5 flex items-center gap-2.5 text-sm font-semibold">
+          {info.brandLogoUrl ? (
+            <img src={info.brandLogoUrl} alt={displayBrand} className="h-8 max-w-[180px] w-auto shrink-0 rounded object-contain" />
+          ) : (
+            <LogoMark size={22} />
+          )}
+          <span className="truncate">{displayBrand}</span>
         </div>
 
         <Card className="p-6">

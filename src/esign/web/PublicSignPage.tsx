@@ -127,6 +127,7 @@ export default function PublicSignPage() {
     try {
       const data = await get<PublicSigningRequest>(`/public/sign/${encodeURIComponent(signing_token)}`);
       setDoc(data);
+      document.title = `${data.templateTitle} · ${data.brandName || data.instanceName}`;
       setSignerName((prev) => prev || data.currentSigner.signerName);
       setTypedSig((prev) => prev || data.currentSigner.signerName);
       setTypedInitials((prev) => prev || initialsOf(data.currentSigner.signerName));
@@ -262,16 +263,22 @@ export default function PublicSignPage() {
   const textAndDateFields = doc.fields.filter((f) => f.type === 'text' || f.type === 'date');
   const hasInitialsField = doc.fields.some((f) => f.type === 'initials');
 
+  const displayBrand = doc.brandName || doc.instanceName;
+
   return (
     <div className="min-h-screen bg-bg">
       <header className="border-b border-border bg-surface px-4 py-3 sm:px-6">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <LogoMark size={22} />
+          <div className="flex min-w-0 items-center gap-3">
+            {doc.brandLogoUrl ? (
+              <img src={doc.brandLogoUrl} alt={displayBrand} className="h-8 max-w-[160px] w-auto shrink-0 rounded object-contain" />
+            ) : (
+              <LogoMark size={22} />
+            )}
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold">{doc.templateTitle}</div>
               <div className="text-xs text-muted">
-                DOC-{doc.id} · {doc.currentSigner.role === 'sender' ? 'Party A (Countersigner)' : 'Party B (Recipient)'} · Sent by {doc.senderName}
+                {doc.brandName ? `${doc.brandName} · ` : ''}DOC-{doc.id} · {doc.currentSigner.role === 'sender' ? 'Party A (Countersigner)' : 'Party B (Recipient)'} · Sent by {doc.senderName}
               </div>
             </div>
           </div>

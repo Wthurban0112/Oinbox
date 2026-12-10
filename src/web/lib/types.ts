@@ -209,6 +209,8 @@ export interface DomainInfo {
   providerId: number | null;
   appHostname: string | null;
   logoUpdatedAt: number | null;
+  companyLogoUpdatedAt?: number | null;
+  companyName?: string;
   addresses: number;
   health: { items: HealthItem[]; conflicts: { address: string; action: string }[]; checkedAt: number } | null;
   healthCheckedAt: number | null;
