@@ -36,6 +36,7 @@ import { logActivity } from '../../activity/logger';
 import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
 import { createBookingLinkedSignatureRequest } from '../../esign/worker/service';
 import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
+import { ensureBookingsSubdomain } from './cloudflare';
 import { buildIcsInvite } from './ics';
 import {
   addDays,
@@ -291,7 +292,7 @@ async function loadExplicitPublicBaseUrls(db: D1Database, mailboxIds: number[]):
 
 function formatEventBookingUrl(params: {
   explicitBaseUrl: string;
-  mailboxAddress: string;
+  bookingsHostname?: string | null;
   fallbackAppUrl: string | null;
   username: string;
   slug: string;
@@ -304,9 +305,9 @@ function formatEventBookingUrl(params: {
     }
     return `${explicit}${publicBookingPath(params.username, params.slug)}`;
   }
-  const dom = domainOf(params.mailboxAddress);
-  if (dom && dom.includes('.')) {
-    return `https://bookings.${dom}/${cleanSlug}`;
+  const activeSubdomain = (params.bookingsHostname ?? '').trim().toLowerCase();
+  if (activeSubdomain) {
+    return `https://${activeSubdomain}/${cleanSlug}`;
   }
   const base = (params.fallbackAppUrl ?? '').replace(/\/+$/, '');
   const path = publicBookingPath(params.username, params.slug);
@@ -314,17 +315,34 @@ function formatEventBookingUrl(params: {
 }
 
 async function resolveBookingUrlForEvent(
-  db: D1Database,
+  env: Env,
   mailboxId: number,
-  mailboxAddress: string,
   username: string,
   slug: string,
   fallbackAppUrl: string | null,
 ): Promise<string> {
+  const db = env.DB;
   const map = await loadExplicitPublicBaseUrls(db, [mailboxId]);
+  const explicitBaseUrl = map.get(mailboxId) ?? '';
+  let bookingsHostname: string | null = null;
+  if (!explicitBaseUrl) {
+    const domRow = await first<{ domain_id: number; bookings_hostname: string | null }>(
+      db,
+      `SELECT d.id AS domain_id, d.bookings_hostname
+         FROM mailboxes m
+         JOIN domains d ON d.id = m.domain_id
+        WHERE m.id = ?`,
+      mailboxId,
+    );
+    bookingsHostname = domRow?.bookings_hostname?.trim().toLowerCase() || null;
+    if (domRow && !bookingsHostname) {
+      const provisioned = await ensureBookingsSubdomain(env, domRow.domain_id, { strict: false });
+      if (provisioned.active) bookingsHostname = provisioned.hostname;
+    }
+  }
   return formatEventBookingUrl({
-    explicitBaseUrl: map.get(mailboxId) ?? '',
-    mailboxAddress,
+    explicitBaseUrl,
+    bookingsHostname,
     fallbackAppUrl,
     username,
     slug,
@@ -460,12 +478,22 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
   const db = env.DB;
   const settings = await loadSettings(db);
   const username = usernameFromEmail(user.email);
-  const rows = await all<EventTypeRow & { mailbox_address: string; mailbox_brand_label: string | null; host_name: string }>(
+  const rows = await all<
+    EventTypeRow & {
+      domain_id: number;
+      bookings_hostname: string | null;
+      mailbox_address: string;
+      mailbox_brand_label: string | null;
+      host_name: string;
+    }
+  >(
     db,
-    `SELECT et.*, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
-            COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
+    `SELECT et.*, m.domain_id AS domain_id, d.bookings_hostname AS bookings_hostname,
+            m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+            COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name
        FROM booking_event_types et
        JOIN mailboxes m ON m.id = et.mailbox_id
+       JOIN domains d ON d.id = m.domain_id
        JOIN users u ON u.id = et.user_id
       WHERE et.user_id = ?
       ORDER BY et.created_at DESC`,
@@ -473,7 +501,7 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
   );
   if (!rows.length) return [];
 
-  const [counts, templates] = await Promise.all([
+  const [counts, templates, explicitBaseMap] = await Promise.all([
     all<{ event_type_id: number; cnt: number }>(
       db,
       `SELECT event_type_id, COUNT(*) AS cnt
@@ -488,24 +516,47 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       'SELECT id, title FROM signature_templates WHERE user_id = ?',
       user.id,
     ).catch(() => [] as { id: number; title: string }[]),
+    loadExplicitPublicBaseUrls(
+      db,
+      rows.map((r) => r.mailbox_id),
+    ),
   ]);
   const countMap = new Map(counts.map((c) => [c.event_type_id, c.cnt]));
   const templateTitleMap = new Map(templates.map((t) => [String(t.id), t.title]));
-  const explicitBaseMap = await loadExplicitPublicBaseUrls(
-    db,
-    rows.map((r) => r.mailbox_id),
-  );
+
+  // Automatically provision bookings.<domain> in Cloudflare (Custom Domain / DNS) for any domain
+  // that does not have bookings_hostname provisioned yet and doesn't override public_base_url.
+  const bookingsHostByDomain = new Map<number, string | null>();
+  const domainsToProvision = new Set<number>();
+  for (const r of rows) {
+    const existingHost = r.bookings_hostname?.trim().toLowerCase() || null;
+    bookingsHostByDomain.set(r.domain_id, existingHost);
+    if (!existingHost && !(explicitBaseMap.get(r.mailbox_id) ?? '')) {
+      domainsToProvision.add(r.domain_id);
+    }
+  }
+  if (domainsToProvision.size > 0) {
+    const results = await Promise.all(
+      [...domainsToProvision].map((domainId) => ensureBookingsSubdomain(env, domainId, { strict: false })),
+    );
+    for (const res of results) {
+      if (res.active) bookingsHostByDomain.set(res.domainId, res.hostname);
+    }
+  }
 
   return rows.map((r) => {
     const linkedId = r.linked_signature_template_id?.trim() || null;
     const linkedTitle = linkedId ? (templateTitleMap.get(linkedId) ?? null) : null;
     const explicitBase = explicitBaseMap.get(r.mailbox_id) ?? '';
+    const bookingsHostname = bookingsHostByDomain.get(r.domain_id) ?? null;
     return {
       id: r.id,
       userId: r.user_id,
       mailboxId: r.mailbox_id,
+      domainId: r.domain_id,
       mailboxAddress: r.mailbox_address,
       mailboxBrandLabel: r.mailbox_brand_label?.trim() || null,
+      bookingsSubdomainActive: Boolean(bookingsHostname),
       hostName: r.host_name,
       username,
       slug: r.slug,
@@ -524,7 +575,7 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       bookingPath: publicBookingPath(username, r.slug),
       bookingUrl: formatEventBookingUrl({
         explicitBaseUrl: explicitBase,
-        mailboxAddress: r.mailbox_address,
+        bookingsHostname,
         fallbackAppUrl: settings.appUrl,
         username,
         slug: r.slug,
@@ -1604,7 +1655,7 @@ export async function sendHostBookingInvite(
   if (!recipients.length) throw badRequest('Enter at least one valid recipient email address.');
 
   const username = usernameFromEmail(ev.user_email);
-  const bookingUrl = await resolveBookingUrlForEvent(db, ev.mailbox_id, ev.mailbox_address, username, ev.slug, settings.appUrl);
+  const bookingUrl = await resolveBookingUrlForEvent(env, ev.mailbox_id, username, ev.slug, settings.appUrl);
 
   if (input.mode === 'book_now') {
     if (!input.startIso) throw badRequest('Please choose a date and time for the confirmed invite.');

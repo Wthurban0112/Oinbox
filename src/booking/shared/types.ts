@@ -72,8 +72,10 @@ export interface BookingEventType {
   id: number;
   userId: number;
   mailboxId: number;
+  domainId: number;
   mailboxAddress: string;
   mailboxBrandLabel: string | null;
+  bookingsSubdomainActive: boolean;
   hostName: string;
   username: string;
   slug: string;
@@ -92,6 +94,14 @@ export interface BookingEventType {
   bookingPath: string; // /book/:username/:slug
   bookingUrl: string;
   createdAt: number;
+}
+
+export interface BookingDomainStatusInfo {
+  domainId: number;
+  domainName: string;
+  expectedHostname: string;
+  bookingsHostname: string | null;
+  active: boolean;
 }
 
 export interface BookingRecord {

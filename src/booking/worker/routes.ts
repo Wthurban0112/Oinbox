@@ -31,6 +31,7 @@ import {
   sendHostBookingInvite,
   updateEventType,
 } from './service';
+import { activateBookingsSubdomainForUser, listBookingDomainStatuses } from './cloudflare';
 import { extractBookingsSubdomain } from './subdomain';
 
 // ── Authenticated routes (/api/booking/*) ────────────────────────────────────────────────────
@@ -78,6 +79,14 @@ bookingRoutes.get('/booking/availability', async (c) => {
 bookingRoutes.put('/booking/availability', async (c) => {
   const input = await parseBody(c, availabilitySchema);
   return c.json(await saveUserAvailability(c.env, currentUser(c), input));
+});
+
+bookingRoutes.get('/booking/domains', async (c) => {
+  return c.json({ domains: await listBookingDomainStatuses(c.env, currentUser(c)) });
+});
+
+bookingRoutes.post('/booking/domains/:domainId/activate-subdomain', async (c) => {
+  return c.json(await activateBookingsSubdomainForUser(c.env, currentUser(c), intParam(c, 'domainId')));
 });
 
 bookingRoutes.get('/booking/event-types', async (c) => {

@@ -313,5 +313,56 @@ describe('E-Sign BCC, Multi-Guest Bookings, Host Multi-Recipient Invite, and boo
     expect(cancelHtml).toContain('Discovery Session');
     expect(cancelHtml).toContain('Subdomain Client');
     expect(ev.bookingUrl).toBe('https://bookings.example.com/discovery-session');
+    // Verify Cloudflare Custom Domain was automatically attached for bookings.example.com!
+    expect(fakes.state.customDomains.some((d) => d.hostname === 'bookings.example.com' && d.service === 'openinbox')).toBe(true);
+  });
+
+  it('falls back safely to /book/:username/:slug when Cloudflare provisioning is denied, then activates bookings.<domain> on one-click API call', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await ensureBookingTables(env.DB);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Simulate missing Cloudflare Workers Custom Domain permission
+    fakes.state.denied = [/\/workers\/domains/];
+
+    const ev = await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      title: 'Fallback Call',
+      slug: 'fallback-call',
+      durationMinutes: 15,
+    });
+    expect(ev.bookingsSubdomainActive).toBe(false);
+    // Must NOT return a dead bookings.example.com link when provisioning failed!
+    expect(ev.bookingUrl).toContain(`/book/${ev.username}/fallback-call`);
+
+    const statusBefore = await admin.get('/api/booking/domains');
+    expect(statusBefore.domains[0].active).toBe(false);
+
+    // Multi-tenant isolation: member with no mailbox on this domain gets 403
+    await admin.post('/api/admin/users', {
+      email: 'nomailbox@example.com',
+      name: 'No Mailbox',
+      password: 'Password1234!',
+      role: 'member',
+    });
+    const other = new Client();
+    await other.init();
+    await other.post('/api/auth/login', { email: 'nomailbox@example.com', password: 'Password1234!' });
+    await other.post('/api/account/password', { current: 'Password1234!', next: 'OtherPass1234!' });
+    const deniedRes = await other.request('POST', `/api/booking/domains/${domainId}/activate-subdomain`, {});
+    expect(deniedRes.status).toBe(403);
+
+    // Restore Cloudflare permission and trigger one-click activation
+    fakes.state.denied = [];
+    const activated = await admin.post(`/api/booking/domains/${domainId}/activate-subdomain`, {});
+    expect(activated.active).toBe(true);
+    expect(activated.hostname).toBe('bookings.example.com');
+    expect(fakes.state.customDomains.some((d) => d.hostname === 'bookings.example.com')).toBe(true);
+
+    // Event Type URL now automatically upgrades to https://bookings.example.com/fallback-call
+    const { eventTypes } = await admin.get('/api/booking/event-types');
+    expect(eventTypes[0].bookingsSubdomainActive).toBe(true);
+    expect(eventTypes[0].bookingUrl).toBe('https://bookings.example.com/fallback-call');
   });
 });

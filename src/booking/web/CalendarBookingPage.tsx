@@ -40,6 +40,7 @@ import {
   MAX_BOOKING_EVENT_ATTACHMENTS,
   MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
+  type BookingDomainStatusInfo,
   type BookingEventAttachment,
   type BookingEventType,
   type BookingLocationType,
@@ -92,8 +93,12 @@ export default function CalendarBookingPage() {
   const invalidate = useInvalidate();
   const { run, busy } = useAction();
 
+  const [activatingDomainId, setActivatingDomainId] = useState<number | null>(null);
+  const [subdomainNotice, setSubdomainNotice] = useState<{ tone: 'danger' | 'warning'; text: string } | null>(null);
+
   const availQ = useQuery({ queryKey: ['booking', 'availability'], queryFn: () => get<UserAvailability>('/booking/availability') });
   const typesQ = useQuery({ queryKey: ['booking', 'event-types'], queryFn: () => get<{ eventTypes: BookingEventType[] }>('/booking/event-types') });
+  const domainsQ = useQuery({ queryKey: ['booking', 'domains'], queryFn: () => get<{ domains: BookingDomainStatusInfo[] }>('/booking/domains') });
   const bookingsQ = useQuery({
     queryKey: ['booking', 'bookings', bookingScope],
     queryFn: () => get<{ bookings: BookingRecord[] }>(`/booking/bookings?scope=${bookingScope}`),
@@ -105,13 +110,41 @@ export default function CalendarBookingPage() {
   });
 
   const refresh = () =>
-    invalidate(['booking', 'availability'], ['booking', 'event-types'], ['booking', 'bookings', 'upcoming'], ['booking', 'bookings', 'past']);
+    invalidate(
+      ['booking', 'availability'],
+      ['booking', 'event-types'],
+      ['booking', 'domains'],
+      ['booking', 'bookings', 'upcoming'],
+      ['booking', 'bookings', 'past'],
+    );
 
   const eventTypes = typesQ.data?.eventTypes ?? [];
+  const bookingDomains = domainsQ.data?.domains ?? [];
   const bookings = bookingsQ.data?.bookings ?? [];
   const mailboxes = mailboxesQ.data ?? [];
   const signatureTemplates = esignTemplatesQ.data?.templates ?? [];
   const username = availQ.data?.username ?? 'host';
+
+  const activateSubdomain = async (d: BookingDomainStatusInfo) => {
+    setActivatingDomainId(d.domainId);
+    setSubdomainNotice(null);
+    try {
+      const res = await post<{ hostname: string; active: boolean; status: string; warning?: string }>(
+        `/booking/domains/${d.domainId}/activate-subdomain`,
+        {},
+      );
+      await refresh();
+      if (res.warning) {
+        setSubdomainNotice({ tone: 'warning', text: res.warning });
+      } else {
+        toast.success(`Activated https://${res.hostname} on Cloudflare`);
+      }
+    } catch (err) {
+      setSubdomainNotice({ tone: 'danger', text: errorText(err) });
+    } finally {
+      setActivatingDomainId(null);
+    }
+  };
 
   const fullLink = (urlOrPath: string) => (/^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${window.location.origin}${urlOrPath}`);
 
@@ -135,11 +168,65 @@ export default function CalendarBookingPage() {
           }
         />
 
-        <Alert tone="primary">
-          <strong>Custom Booking Subdomain (<code>bookings.&lt;domain&gt;</code>):</strong> To activate clean{' '}
-          <code>https://bookings.yourdomain.com/&lt;slug&gt;</code> links (plus your public directory at <code>/</code>), add a proxied DNS record (
-          <code>CNAME</code> or <code>AAAA 100::</code>) for <code>bookings.&lt;domain&gt;</code> in Cloudflare DNS pointing to your OpenInbox Worker custom domain or route. Legacy <code>/book/{username}/&lt;slug&gt;</code> links also continue working automatically.
-        </Alert>
+        {bookingDomains.length > 0 && (
+          <Card className="p-4">
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[13px] font-semibold">
+                  <Globe className="h-4 w-4 text-primary-text" />
+                  Custom Booking Subdomains (<code>bookings.&lt;domain&gt;</code>)
+                </div>
+                <span className="text-[11.5px] text-muted">
+                  Auto-provisioned via Cloudflare Custom Domains · Legacy <code>/book/{username}/&lt;slug&gt;</code> links always work
+                </span>
+              </div>
+
+              {subdomainNotice && (
+                <Alert tone={subdomainNotice.tone}>{subdomainNotice.text}</Alert>
+              )}
+
+              <div className="flex flex-wrap gap-2">
+                {bookingDomains.map((d) => {
+                  const isActive = d.active || eventTypes.some((et) => et.domainId === d.domainId && et.bookingsSubdomainActive);
+                  return (
+                    <div
+                      key={d.domainId}
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface-2/40 px-3 py-1.5 text-xs"
+                    >
+                      <span className="font-mono text-fg">{d.expectedHostname}</span>
+                      {isActive ? (
+                        <>
+                          <StatusPill tone="success">Active</StatusPill>
+                          <a
+                            href={`https://${d.expectedHostname}/`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11.5px] text-primary-text hover:underline"
+                          >
+                            Directory
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </>
+                      ) : (
+                        <>
+                          <StatusPill tone="warning">Not active</StatusPill>
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            loading={activatingDomainId === d.domainId}
+                            onClick={() => void activateSubdomain(d)}
+                          >
+                            Activate on Cloudflare
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </Card>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
           <div className="flex items-center gap-1.5">
