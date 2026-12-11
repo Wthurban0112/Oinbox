@@ -23,6 +23,7 @@ export async function ensureActivityTables(db: D1Database): Promise<void> {
         action_url TEXT,
         dedupe_key TEXT,
         is_read INTEGER NOT NULL DEFAULT 0,
+        is_dismissed INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL
       )`,
     ),
@@ -46,6 +47,12 @@ export async function ensureActivityTables(db: D1Database): Promise<void> {
   if (activityCols?.length && !activityCols.some((c) => c.name === 'dedupe_key')) {
     await db
       .prepare('ALTER TABLE activity_logs ADD COLUMN dedupe_key TEXT')
+      .run()
+      .catch(() => undefined);
+  }
+  if (activityCols?.length && !activityCols.some((c) => c.name === 'is_dismissed')) {
+    await db
+      .prepare('ALTER TABLE activity_logs ADD COLUMN is_dismissed INTEGER NOT NULL DEFAULT 0')
       .run()
       .catch(() => undefined);
   }

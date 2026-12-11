@@ -123,4 +123,16 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         .catch(() => undefined);
     }
   }
+
+  // Backfill bookings_hostname on existing live domains tables.
+  const domainInfo = await db.prepare('PRAGMA table_info(domains)').all<{ name: string }>();
+  if (domainInfo.results?.length) {
+    const dCols = new Set(domainInfo.results.map((c) => c.name));
+    if (!dCols.has('bookings_hostname')) {
+      await db
+        .prepare('ALTER TABLE domains ADD COLUMN bookings_hostname TEXT')
+        .run()
+        .catch(() => undefined);
+    }
+  }
 }

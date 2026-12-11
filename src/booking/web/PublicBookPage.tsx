@@ -14,6 +14,7 @@ import {
   type BookingLocationType,
   type PublicBookingEventInfo,
 } from '../shared/types';
+import { parseNamedRecipientString, type NamedRecipientInput } from '../shared/recipients';
 import { sanitizeBookingDescriptionClient } from './descriptionHtml';
 
 function pad2(n: number): string {
@@ -77,7 +78,8 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
   const [guestName, setGuestName] = useState('');
   const [guestEmail, setGuestEmail] = useState('');
   const [showAdditionalGuests, setShowAdditionalGuests] = useState(false);
-  const [additionalGuests, setAdditionalGuests] = useState<string[]>([]);
+  const [additionalGuests, setAdditionalGuests] = useState<NamedRecipientInput[]>([]);
+  const [guestNameDraft, setGuestNameDraft] = useState('');
   const [guestDraft, setGuestDraft] = useState('');
   const [guestNotes, setGuestNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -156,27 +158,32 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
 
   const timezoneOptions = useMemo(() => [...new Set([detectedTz, info?.hostTimezone ?? 'UTC', ...COMMON_TIMEZONES])], [detectedTz, info?.hostTimezone]);
 
-  const commitGuestDraft = (raw: string) => {
-    const tokens = raw
-      .split(/[,;\n\s]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    if (!tokens.length) return;
+  const commitGuestDraft = (raw: string, rawName = guestNameDraft) => {
+    const parsed = parseNamedRecipientString(raw);
+    if (!parsed.length) return;
+    const cleanName = rawName.trim();
     setAdditionalGuests((prev) => {
       const next = [...prev];
-      for (const t of tokens) {
-        if (!next.includes(t) && next.length < 10) next.push(t);
+      for (const item of parsed) {
+        const effectiveName = item.name || (parsed.length === 1 ? cleanName : '');
+        const idx = next.findIndex((g) => g.email === item.email);
+        if (idx >= 0) {
+          if (!next[idx].name && effectiveName) next[idx] = { ...next[idx], name: effectiveName };
+        } else if (next.length < 10) {
+          next.push(effectiveName ? { email: item.email, name: effectiveName } : { email: item.email });
+        }
       }
       return next;
     });
     setGuestDraft('');
+    setGuestNameDraft('');
   };
 
   const onGuestDraftKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
       e.preventDefault();
       commitGuestDraft(guestDraft);
-    } else if (e.key === 'Backspace' && !guestDraft && additionalGuests.length > 0) {
+    } else if (e.key === 'Backspace' && !guestDraft && !guestNameDraft && additionalGuests.length > 0) {
       setAdditionalGuests((prev) => prev.slice(0, -1));
     }
   };
@@ -187,11 +194,14 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
     setSubmitting(true);
     setSubmitError('');
     const mergedGuests = [...additionalGuests];
-    for (const t of guestDraft
-      .split(/[,;\n\s]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean)) {
-      if (!mergedGuests.includes(t) && mergedGuests.length < 10) mergedGuests.push(t);
+    if (guestDraft.trim()) {
+      const parsed = parseNamedRecipientString(guestDraft.trim());
+      for (const item of parsed) {
+        const effectiveName = item.name || (parsed.length === 1 ? guestNameDraft.trim() : '');
+        if (!mergedGuests.some((g) => g.email === item.email) && mergedGuests.length < 10) {
+          mergedGuests.push(effectiveName ? { email: item.email, name: effectiveName } : { email: item.email });
+        }
+      }
     }
     try {
       const res = await post<BookingConfirmation>(apiBasePath, {
@@ -394,33 +404,57 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
                     ) : (
                       <Field
                         label="Additional guests (optional)"
-                        hint="Press Enter or comma to add teammates' emails (up to 10). Everyone receives the .ics calendar invite."
+                        hint='Add teammates with optional names (or paste "Alex Smith <alex@company.com>"). Everyone receives a personalized .ics invite.'
                       >
-                        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-surface px-2.5 py-1.5 focus-within:border-primary">
-                          {additionalGuests.map((addr) => (
-                            <Badge key={addr} tone="neutral">
-                              <span className="inline-flex items-center gap-1">
-                                {addr}
-                                <button
-                                  type="button"
-                                  aria-label={`Remove ${addr}`}
-                                  onClick={() => setAdditionalGuests((prev) => prev.filter((x) => x !== addr))}
-                                  className="rounded hover:opacity-75"
-                                >
-                                  <X className="h-3 w-3" />
-                                </button>
-                              </span>
-                            </Badge>
-                          ))}
-                          <input
-                            type="text"
-                            value={guestDraft}
-                            onChange={(e) => setGuestDraft(e.target.value)}
-                            onKeyDown={onGuestDraftKeyDown}
-                            onBlur={() => commitGuestDraft(guestDraft)}
-                            placeholder="teammate@company.com"
-                            className="min-w-[160px] flex-1 bg-transparent py-0.5 text-[13px] text-fg outline-none placeholder:text-faint"
-                          />
+                        <div className="space-y-2">
+                          {additionalGuests.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {additionalGuests.map((g) => (
+                                <Badge key={g.email} tone="neutral">
+                                  <span className="inline-flex items-center gap-1">
+                                    {g.name ? `${g.name} <${g.email}>` : g.email}
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove ${g.email}`}
+                                      onClick={() => setAdditionalGuests((prev) => prev.filter((x) => x.email !== g.email))}
+                                      className="rounded hover:opacity-75"
+                                    >
+                                      <X className="h-3 w-3" />
+                                    </button>
+                                  </span>
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
+                          <div className="grid gap-1.5 sm:grid-cols-[0.9fr_1.2fr_auto]">
+                            <Input
+                              value={guestNameDraft}
+                              onChange={(e) => setGuestNameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' && guestDraft.trim()) {
+                                  e.preventDefault();
+                                  commitGuestDraft(guestDraft);
+                                }
+                              }}
+                              placeholder="Guest name (optional)"
+                              maxLength={120}
+                            />
+                            <Input
+                              value={guestDraft}
+                              onChange={(e) => setGuestDraft(e.target.value)}
+                              onKeyDown={onGuestDraftKeyDown}
+                              onBlur={() => commitGuestDraft(guestDraft)}
+                              placeholder="teammate@company.com"
+                            />
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={!guestDraft.trim() || additionalGuests.length >= 10}
+                              onClick={() => commitGuestDraft(guestDraft)}
+                            >
+                              Add
+                            </Button>
+                          </div>
                         </div>
                       </Field>
                     )}

@@ -335,4 +335,134 @@ describe('Booking Invite Sender Identity (Send as User vs. Send as Company)', ()
     expect(String(salesEmails[0].text)).toContain('sales invited you to schedule "Sales Call"');
     expect(String(salesEmails[0].text)).not.toContain('master invited you');
   });
+
+  it('greets recipients personally by explicit name or CRM contact full_name and falls back cleanly to "Hi,"', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    await ensureBookingTables(env.DB);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Give mailbox a clear display name
+    await env.DB.prepare("UPDATE mailboxes SET display_name = 'Frank Powell' WHERE id = ?").bind(box.id).run();
+
+    // Save a CRM contact for crmlead@client.test
+    await admin.put('/api/crm/contact', {
+      email: 'crmlead@client.test',
+      fullName: 'Alex Carter',
+      company: 'Carter Builders',
+    });
+
+    // Auto-lookup helper endpoint returns CRM full_name for authenticated user
+    const lookupHit = await admin.get('/api/booking/contact-lookup?email=crmlead@client.test');
+    expect(lookupHit.fullName).toBe('Alex Carter');
+    const lookupMiss = await admin.get('/api/booking/contact-lookup?email=nobody@client.test');
+    expect(lookupMiss.fullName).toBeNull();
+
+    // Multi-tenant isolation: another user cannot see Admin's CRM contact via contact-lookup
+    await admin.post('/api/admin/users', {
+      email: 'peer@example.com',
+      name: 'Peer User',
+      role: 'member',
+      password: 'peer temporary password',
+    });
+    const peer = new Client();
+    await peer.init();
+    await peer.post('/api/auth/login', { email: 'peer@example.com', password: 'peer temporary password' });
+    await peer.post('/api/account/password', { current: 'peer temporary password', next: 'peer permanent pass 123' });
+    const peerLookup = await peer.get('/api/booking/contact-lookup?email=crmlead@client.test');
+    expect(peerLookup.fullName).toBeNull();
+
+    await admin.put('/api/booking/availability', {
+      timezone: 'UTC',
+      days: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
+        dayOfWeek: d,
+        startTime: '09:00',
+        endTime: '17:00',
+        isEnabled: true,
+      })),
+    });
+
+    const ev = await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      title: 'Project Review',
+      slug: 'project-review',
+      durationMinutes: 30,
+      senderMode: 'company',
+    });
+
+    // 1. Host send_link to 4 recipients: structured object, "Name <email>", CRM-matched, and unknown
+    const beforeLink = fakes.state.resend.emails.length;
+    const linkRes = await admin.post('/api/booking/send-invite', {
+      eventTypeId: ev.id,
+      mode: 'send_link',
+      recipients: [
+        { email: 'john@client.test', name: 'John Doe' },
+        'Maria Garcia <maria@client.test>',
+        'crmlead@client.test',
+        'unknown@client.test',
+      ],
+    });
+    expect(linkRes.sentCount).toBe(4);
+    const linkEmails = fakes.state.resend.emails.slice(beforeLink);
+    const byRecipient = (addr: string) =>
+      linkEmails.find((m) => Array.isArray(m.to) && (m.to as string[]).some((t) => t.toLowerCase().includes(addr)));
+
+    const johnMail = byRecipient('john@client.test')!;
+    expect(String(johnMail.text)).toMatch(/^Hi John Doe,\n\nFrank Powell invited you to schedule "Project Review"/);
+    expect(String(johnMail.html)).toContain('<p>Hi John Doe,</p>');
+
+    const mariaMail = byRecipient('maria@client.test')!;
+    expect(String(mariaMail.text)).toMatch(/^Hi Maria Garcia,\n\nFrank Powell invited you to schedule "Project Review"/);
+    expect(String(mariaMail.html)).toContain('<p>Hi Maria Garcia,</p>');
+
+    const crmMail = byRecipient('crmlead@client.test')!;
+    expect(String(crmMail.text)).toMatch(/^Hi Alex Carter,\n\nFrank Powell invited you to schedule "Project Review"/);
+    expect(String(crmMail.html)).toContain('<p>Hi Alex Carter,</p>');
+
+    const unknownMail = byRecipient('unknown@client.test')!;
+    expect(String(unknownMail.text)).toMatch(/^Hi,\n\nFrank Powell invited you to schedule "Project Review"/);
+    expect(String(unknownMail.html)).toContain('<p>Hi,</p>');
+
+    // 2. Public booking confirmation greets primary guest + each additional guest individually
+    const day = nextWeekdayDate(4);
+    const guest = new Client();
+    const { slots } = await guest.get(
+      `/api/public/book/${encodeURIComponent(ev.username)}/${encodeURIComponent(ev.slug)}/slots?from=${day}&to=${day}`,
+    );
+    const beforePublic = fakes.state.resend.emails.length;
+    await guest.post(`/api/public/book/${encodeURIComponent(ev.username)}/${encodeURIComponent(ev.slug)}`, {
+      startIso: slots[0].startIso,
+      guestName: 'Jane Doe',
+      guestEmail: 'jane@client.test',
+      additionalGuests: [
+        { email: 'sam@client.test', name: 'Sam Rivera' },
+        'crmlead@client.test',
+        'anon@client.test',
+      ],
+    });
+    const pubEmails = fakes.state.resend.emails.slice(beforePublic);
+    const pubByRecipient = (addr: string) =>
+      pubEmails.find((m) => Array.isArray(m.to) && (m.to as string[]).some((t) => t.toLowerCase().includes(addr)));
+
+    expect(String(pubByRecipient('jane@client.test')!.text)).toMatch(/^Hi Jane Doe,\n/);
+    expect(String(pubByRecipient('sam@client.test')!.text)).toMatch(/^Hi Sam Rivera,\n/);
+    expect(String(pubByRecipient('crmlead@client.test')!.text)).toMatch(/^Hi Alex Carter,\n/);
+    expect(String(pubByRecipient('anon@client.test')!.text)).toMatch(/^Hi,\n/);
+
+    // 3. Host book_now with unnamed recipient falls back cleanly to "Hi," instead of email prefix
+    const beforeBookNow = fakes.state.resend.emails.length;
+    await admin.post('/api/booking/send-invite', {
+      eventTypeId: ev.id,
+      mode: 'book_now',
+      recipients: ['noname@client.test', 'crmlead@client.test'],
+      startIso: slots[1].startIso,
+    });
+    const bookNowEmails = fakes.state.resend.emails.slice(beforeBookNow);
+    const bnByRecipient = (addr: string) =>
+      bookNowEmails.find((m) => Array.isArray(m.to) && (m.to as string[]).some((t) => t.toLowerCase().includes(addr)));
+
+    expect(String(bnByRecipient('noname@client.test')!.text)).toMatch(/^Hi,\n/);
+    expect(String(bnByRecipient('crmlead@client.test')!.text)).toMatch(/^Hi Alex Carter,\n/);
+  });
 });

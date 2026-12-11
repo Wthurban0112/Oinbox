@@ -284,4 +284,96 @@ describe('Activity Center, Live Unread Polling & Neuron-Safe Proactive Follow-Up
       (env as unknown as { AI?: Ai }).AI = prevAi;
     }
   });
+
+  it('dismisses individual notifications and clears all notifications with strict user_id isolation and dedupe preservation', async () => {
+    const admin = new Client();
+    await setupInstance(admin);
+    await ensureActivityTables(env.DB);
+
+    const adminUser = await env.DB.prepare("SELECT id FROM users WHERE email = 'admin@example.com'").first<{ id: number }>();
+
+    // Create a second user (Bob) to verify multi-tenant isolation on dismiss & clear
+    await admin.post('/api/admin/users', {
+      email: 'bob@example.com',
+      name: 'Bob Member',
+      role: 'member',
+      password: 'bob temporary password',
+    });
+    const bob = new Client();
+    await bob.init();
+    await bob.post('/api/auth/login', { email: 'bob@example.com', password: 'bob temporary password' });
+    await bob.post('/api/account/password', { current: 'bob temporary password', next: 'bob permanent password 123' });
+    const bobUser = await env.DB.prepare("SELECT id FROM users WHERE email = 'bob@example.com'").first<{ id: number }>();
+
+    // Seed 3 notifications for Admin (1 with dedupe_key, 2 regular) and 1 for Bob
+    const nowIso = new Date().toISOString();
+    await env.DB.batch([
+      env.DB
+        .prepare(
+          'INSERT INTO activity_logs (id, user_id, event_type, title, description, is_read, is_dismissed, created_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?)',
+        )
+        .bind('act-a1', String(adminUser!.id), 'booking.created', 'Booking 1', 'First booking', nowIso),
+      env.DB
+        .prepare(
+          'INSERT INTO activity_logs (id, user_id, event_type, title, description, is_read, is_dismissed, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)',
+        )
+        .bind('act-a2', String(adminUser!.id), 'document.signed', 'Doc Signed', 'Already read', nowIso),
+      env.DB
+        .prepare(
+          'INSERT INTO activity_logs (id, user_id, event_type, title, description, dedupe_key, is_read, is_dismissed, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)',
+        )
+        .bind('act-a3', String(adminUser!.id), 'followup.nudged', 'Unsigned NDA', 'Stalled >48h', 'doc:99', nowIso),
+      env.DB
+        .prepare(
+          'INSERT INTO activity_logs (id, user_id, event_type, title, description, is_read, is_dismissed, created_at) VALUES (?, ?, ?, ?, ?, 0, 0, ?)',
+        )
+        .bind('act-b1', String(bobUser!.id), 'booking.created', 'Bob Booking', 'Bob only', nowIso),
+    ]);
+
+    // Multi-tenant isolation: Bob cannot delete Admin's activity item
+    expect(await bob.status('DELETE', '/api/activity/act-a1')).toBe(404);
+
+    // Admin dismisses a single unread notification
+    const dismissRes = await admin.del('/api/activity/act-a1');
+    expect(dismissRes.ok).toBe(true);
+    // Dismissing again returns 404
+    expect(await admin.status('DELETE', '/api/activity/act-a1')).toBe(404);
+
+    const afterSingle = await admin.get('/api/activity');
+    expect(afterSingle.items.map((i: { id: string }) => i.id)).not.toContain('act-a1');
+    expect(afterSingle.items).toHaveLength(2);
+    expect(afterSingle.unreadCount).toBe(1);
+
+    // Admin clears all notifications via DELETE /api/activity/clear
+    const clearRes = await admin.del('/api/activity/clear');
+    expect(clearRes.ok).toBe(true);
+    expect(clearRes.cleared).toBe(2);
+
+    const afterClear = await admin.get('/api/activity');
+    expect(afterClear.items).toHaveLength(0);
+    expect(afterClear.unreadCount).toBe(0);
+
+    const unreadAfterClear = await admin.get('/api/activity/unread');
+    expect(unreadAfterClear.unreadCount).toBe(0);
+    expect(unreadAfterClear.latest).toHaveLength(0);
+
+    // Deduplicated follow-up row is archived (is_dismissed = 1) so cron will NOT re-nudge it
+    const dedupeRow = await env.DB.prepare('SELECT is_dismissed, is_read FROM activity_logs WHERE id = ?').bind('act-a3').first<{
+      is_dismissed: number;
+      is_read: number;
+    }>();
+    expect(dedupeRow).toEqual({ is_dismissed: 1, is_read: 1 });
+
+    // Bob's notification was completely untouched by Admin's Clear all
+    const bobFeed = await bob.get('/api/activity');
+    expect(bobFeed.items).toHaveLength(1);
+    expect(bobFeed.items[0].id).toBe('act-b1');
+    expect(bobFeed.unreadCount).toBe(1);
+
+    // POST /api/activity/clear also works for Bob
+    const bobClear = await bob.post('/api/activity/clear', {});
+    expect(bobClear.ok).toBe(true);
+    expect(bobClear.cleared).toBe(1);
+    expect((await bob.get('/api/activity')).items).toHaveLength(0);
+  });
 });
