@@ -11,6 +11,7 @@ import {
   createRequest,
   createTemplate,
   declinePublicSigning,
+  deleteRequest,
   deleteTemplate,
   getPublicSigningPdf,
   getPublicSigningRequest,
@@ -140,6 +141,11 @@ esignRoutes.get('/esign/requests/:id', async (c) => {
   return c.json(await getRequest(c.env, currentUser(c), intParam(c, 'id')));
 });
 
+esignRoutes.delete('/esign/requests/:id', async (c) => {
+  await deleteRequest(c.env, currentUser(c), intParam(c, 'id'));
+  return c.json({ ok: true });
+});
+
 esignRoutes.post('/esign/requests/:id/resend', async (c) => {
   return c.json(
     await resendRequestEmail(c.env, currentUser(c), intParam(c, 'id'), {
@@ -162,6 +168,17 @@ esignRoutes.get('/esign/requests/:id/pdf', async (c) => {
       'Cache-Control': 'no-store',
     },
   });
+});
+
+// REST aliases under /api/documents/* for deleting contracts and contract templates.
+esignRoutes.delete('/documents/templates/:id', async (c) => {
+  await deleteTemplate(c.env, currentUser(c), intParam(c, 'id'));
+  return c.json({ ok: true });
+});
+
+esignRoutes.delete('/documents/:id', async (c) => {
+  await deleteRequest(c.env, currentUser(c), intParam(c, 'id'));
+  return c.json({ ok: true });
 });
 
 // ── Public Signing Portal routes (mounted under /api/public) ─────────────────────────────────

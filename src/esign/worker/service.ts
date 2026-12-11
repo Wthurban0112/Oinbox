@@ -439,10 +439,59 @@ export async function updateTemplate(
 export async function deleteTemplate(env: Env, user: SessionUser, id: number): Promise<void> {
   const existing = await first<TemplateRow>(env.DB, 'SELECT * FROM signature_templates WHERE id = ? AND user_id = ?', id, user.id);
   if (!existing) throw notFound('Template not found.');
-  await run(env.DB, 'DELETE FROM signature_templates WHERE id = ? AND user_id = ?', id, user.id);
-  await deletePdfFile(env, existing.file_key).catch(() => undefined);
-  if (existing.post_sign_attachment_key) {
-    await deletePdfFile(env, existing.post_sign_attachment_key).catch(() => undefined);
+
+  // Collect child requests so we can clean up any sealed PDFs from R2/D1 before deleting D1 rows.
+  const childRequests = await all<{ id: number; signed_file_key: string | null }>(
+    env.DB,
+    'SELECT id, signed_file_key FROM signature_requests WHERE template_id = ? AND user_id = ?',
+    id,
+    user.id,
+  );
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const child of childRequests) {
+    stmts.push(env.DB.prepare('DELETE FROM signature_request_signers WHERE request_id = ?').bind(child.id));
+  }
+  stmts.push(env.DB.prepare('DELETE FROM signature_requests WHERE template_id = ? AND user_id = ?').bind(id, user.id));
+  stmts.push(env.DB.prepare('DELETE FROM signature_templates WHERE id = ? AND user_id = ?').bind(id, user.id));
+  await env.DB.batch(stmts);
+
+  // Detach any booking event types referencing this template so they don't keep a dangling ID.
+  await run(
+    env.DB,
+    'UPDATE booking_event_types SET linked_signature_template_id = NULL WHERE user_id = ? AND linked_signature_template_id = ?',
+    user.id,
+    String(id),
+  ).catch(() => undefined);
+
+  const keysToDelete = new Set<string>([existing.file_key]);
+  if (existing.post_sign_attachment_key) keysToDelete.add(existing.post_sign_attachment_key);
+  for (const child of childRequests) {
+    if (child.signed_file_key) keysToDelete.add(child.signed_file_key);
+  }
+  for (const key of keysToDelete) {
+    await deletePdfFile(env, key).catch(() => undefined);
+  }
+}
+
+export async function deleteRequest(env: Env, user: SessionUser, id: number): Promise<void> {
+  const existing = await first<{ id: number; signed_file_key: string | null }>(
+    env.DB,
+    'SELECT id, signed_file_key FROM signature_requests WHERE id = ? AND user_id = ?',
+    id,
+    user.id,
+  );
+  if (!existing) throw notFound('Document not found.');
+
+  // Delete signer rows and the request record so all public signing tokens immediately become invalid.
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM signature_request_signers WHERE request_id = ?').bind(existing.id),
+    env.DB.prepare('DELETE FROM signature_requests WHERE id = ? AND user_id = ?').bind(existing.id, user.id),
+  ]);
+
+  // Only remove the request's own sealed PDF — never the shared parent template PDF.
+  if (existing.signed_file_key) {
+    await deletePdfFile(env, existing.signed_file_key).catch(() => undefined);
   }
 }
 
@@ -991,7 +1040,7 @@ async function resolvePublicToken(
   const signerHit = await first<SignerRow>(db, 'SELECT * FROM signature_request_signers WHERE signing_token = ?', signingToken);
   if (signerHit) {
     const req = await first<JoinedRequestRow>(db, `${JOINED_REQUEST_SQL} WHERE r.id = ?`, signerHit.request_id);
-    if (!req) throw notFound('Signing link not found.');
+    if (!req) throw notFound('This document is no longer available.');
     const signers = await all<SignerRow>(
       db,
       'SELECT * FROM signature_request_signers WHERE request_id = ? ORDER BY signing_order ASC',
@@ -1003,7 +1052,7 @@ async function resolvePublicToken(
 
   // Legacy fallback for requests created before migration 0014
   const req = await first<JoinedRequestRow>(db, `${JOINED_REQUEST_SQL} WHERE r.signing_token = ?`, signingToken);
-  if (!req) throw notFound('Signing link not found.');
+  if (!req) throw notFound('This document is no longer available.');
   const legacy = synthesizeLegacySigner(req);
   return { req, signers: [legacy], current: legacy, isLegacy: true };
 }

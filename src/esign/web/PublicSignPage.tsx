@@ -247,8 +247,8 @@ export default function PublicSignPage() {
           <div className="mx-auto mb-3 grid h-11 w-11 place-items-center rounded-xl bg-danger-soft text-danger">
             <XCircle className="h-5 w-5" />
           </div>
-          <h1 className="text-base font-semibold">Signing portal unavailable</h1>
-          <p className="mt-1 text-sm text-muted">{loadError || 'This signing link is invalid.'}</p>
+          <h1 className="text-base font-semibold">Document unavailable</h1>
+          <p className="mt-1 text-sm text-muted">{loadError || 'This document is no longer available.'}</p>
         </Card>
       </div>
     );

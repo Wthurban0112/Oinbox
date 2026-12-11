@@ -1,5 +1,5 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Calendar,
   Copy,
@@ -72,6 +72,7 @@ export default function ContractsEsignPage() {
   const [editingTemplate, setEditingTemplate] = useState<SignatureTemplate | null>(null);
   const [packetTemplate, setPacketTemplate] = useState<SignatureTemplate | null>(null);
   const [deletingTemplate, setDeletingTemplate] = useState<SignatureTemplate | null>(null);
+  const [deletingRequest, setDeletingRequest] = useState<SignatureRequest | null>(null);
   const [sendingForTemplate, setSendingForTemplate] = useState<SignatureTemplate | 'pick' | null>(null);
   const [inspectingRequest, setInspectingRequest] = useState<SignatureRequest | null>(null);
   const [resendingId, setResendingId] = useState<number | null>(null);
@@ -82,6 +83,7 @@ export default function ContractsEsignPage() {
   } | null>(null);
 
   const toast = useToast();
+  const queryClient = useQueryClient();
   const invalidate = useInvalidate();
   const { run, busy } = useAction();
 
@@ -338,6 +340,13 @@ export default function ContractsEsignPage() {
                         <Button size="xs" icon={<ShieldCheck className="h-3.5 w-3.5" />} onClick={() => setInspectingRequest(r)}>
                           Audit Trail
                         </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          icon={<Trash2 className="h-3.5 w-3.5 text-danger" />}
+                          onClick={() => setDeletingRequest(r)}
+                          aria-label="Delete contract"
+                        />
                       </div>
                     </div>
                     {emailFailure && (
@@ -497,22 +506,65 @@ export default function ContractsEsignPage() {
           icon={<Trash2 />}
           onClose={() => setDeletingTemplate(null)}
           title={`Delete template "${deletingTemplate?.title}"?`}
-          confirmLabel="Delete"
+          confirmLabel="Delete template"
           loading={busy === 'del-tpl'}
-          onConfirm={() =>
-            deletingTemplate &&
-            run(
+          onConfirm={() => {
+            if (!deletingTemplate) return;
+            const tplId = deletingTemplate.id;
+            return run(
               'del-tpl',
               () =>
-                del(`/esign/templates/${deletingTemplate.id}`).then(() => {
+                del(`/documents/templates/${tplId}`).then(() => {
+                  queryClient.setQueryData<{ templates: SignatureTemplate[]; r2Bound: boolean }>(['esign', 'templates'], (old) =>
+                    old ? { ...old, templates: old.templates.filter((t) => t.id !== tplId) } : old,
+                  );
+                  queryClient.setQueryData<{ requests: SignatureRequest[]; r2Bound: boolean }>(['esign', 'requests'], (old) =>
+                    old ? { ...old, requests: old.requests.filter((r) => r.templateId !== tplId) } : old,
+                  );
                   setDeletingTemplate(null);
                   refresh();
                 }),
               'Template deleted',
-            )
-          }
+            );
+          }}
         >
-          This deletes the template PDF, post-signing attachment, and linked signature requests.
+          This permanently deletes the template PDF, post-signing attachment, and any linked signature requests from R2 and D1.
+        </ConfirmDialog>
+
+        <ConfirmDialog
+          open={Boolean(deletingRequest)}
+          danger
+          icon={<Trash2 />}
+          onClose={() => setDeletingRequest(null)}
+          title={
+            deletingRequest?.status === 'completed'
+              ? `Permanently delete signed contract "${deletingRequest.templateTitle}"?`
+              : `Delete contract "${deletingRequest?.templateTitle}"?`
+          }
+          confirmLabel={deletingRequest?.status === 'completed' ? 'Permanently delete' : 'Delete contract'}
+          loading={busy === 'del-req'}
+          onConfirm={() => {
+            if (!deletingRequest) return;
+            const reqId = deletingRequest.id;
+            return run(
+              'del-req',
+              () =>
+                del(`/documents/${reqId}`).then(() => {
+                  queryClient.setQueryData<{ requests: SignatureRequest[]; r2Bound: boolean }>(['esign', 'requests'], (old) =>
+                    old ? { ...old, requests: old.requests.filter((r) => r.id !== reqId) } : old,
+                  );
+                  if (inspectingRequest?.id === reqId) setInspectingRequest(null);
+                  if (deliveryWarning?.requestId === reqId) setDeliveryWarning(null);
+                  setDeletingRequest(null);
+                  refresh();
+                }),
+              'Contract deleted',
+            );
+          }}
+        >
+          {deletingRequest?.status === 'completed'
+            ? 'This contract is already signed and sealed. Deleting it will permanently remove the PDF and SHA-256 audit record from R2 and D1.'
+            : 'Delete this contract? Its signing link will immediately stop working.'}
         </ConfirmDialog>
       </div>
     </div>
