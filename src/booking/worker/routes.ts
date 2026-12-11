@@ -26,6 +26,7 @@ import {
   getUserAvailability,
   listEventTypes,
   listHostBookings,
+  lookupCrmContactNameForUser,
   removeEventTypeAttachment,
   saveUserAvailability,
   sendHostBookingInvite,
@@ -72,6 +73,14 @@ const jsonAttachmentSchema = z.object({
   dataBase64: z.string().min(1).max(8_000_000),
 });
 
+const recipientEntrySchema = z.union([
+  z.string().trim().min(3).max(320),
+  z.object({
+    email: z.string().trim().email().max(254),
+    name: z.string().trim().max(120).optional(),
+  }),
+]);
+
 bookingRoutes.get('/booking/availability', async (c) => {
   return c.json(await getUserAvailability(c.env, currentUser(c)));
 });
@@ -87,6 +96,13 @@ bookingRoutes.get('/booking/domains', async (c) => {
 
 bookingRoutes.post('/booking/domains/:domainId/activate-subdomain', async (c) => {
   return c.json(await activateBookingsSubdomainForUser(c.env, currentUser(c), intParam(c, 'domainId')));
+});
+
+bookingRoutes.get('/booking/contact-lookup', async (c) => {
+  const email = (c.req.query('email') ?? '').trim();
+  if (!email) return c.json({ email: '', fullName: null });
+  const fullName = await lookupCrmContactNameForUser(c.env.DB, currentUser(c).id, email);
+  return c.json({ email: email.toLowerCase(), fullName });
 });
 
 bookingRoutes.get('/booking/event-types', async (c) => {
@@ -153,7 +169,7 @@ bookingRoutes.get('/booking/bookings', async (c) => {
 const sendInviteSchema = z.object({
   eventTypeId: z.number().int().positive(),
   mode: z.enum(['send_link', 'book_now']),
-  recipients: z.array(z.string().trim().min(3).max(254)).min(1).max(20),
+  recipients: z.array(recipientEntrySchema).min(1).max(20),
   subject: z.string().max(160).optional(),
   message: z.string().max(2000).optional(),
   startIso: z.string().min(10).max(64).optional(),
@@ -194,7 +210,7 @@ const createBookingSchema = z.object({
   guestEmail: z.string().trim().email().max(254),
   guestTimezone: z.string().trim().max(80).optional(),
   guestNotes: z.string().max(2000).optional(),
-  additionalGuests: z.array(z.string().trim().email().max(254)).max(10).optional(),
+  additionalGuests: z.array(recipientEntrySchema).max(10).optional(),
 });
 
 publicBookingRoutes.get('/book/portal', async (c) => {

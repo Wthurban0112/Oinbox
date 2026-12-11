@@ -3,7 +3,7 @@
 import { Buffer } from 'node:buffer';
 import type { Env } from '../../worker/env';
 import type { SessionUser } from '../../worker/types';
-import { all, first, run } from '../../worker/db/db';
+import { all, first, placeholders, run } from '../../worker/db/db';
 import { loadSettings } from '../../worker/db/settings';
 import { accessibleMailboxes, assertMailbox } from '../../worker/auth/access';
 import { randomToken } from '../../worker/lib/crypto';
@@ -31,6 +31,7 @@ import {
   type PublicCancelBookingInfo,
   type UserAvailability,
 } from '../shared/types';
+import { formatPersonalGreeting, parseNamedRecipientString, type NamedRecipientInput } from '../shared/recipients';
 import { descriptionHtmlToPlainText } from '../shared/description';
 import { logActivity } from '../../activity/logger';
 import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
@@ -210,23 +211,73 @@ function parseAdditionalGuestsJson(raw: string | null | undefined): string[] {
   }
 }
 
-function parseGuestEmailsStrict(inputs: string[], max = 10): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const raw of inputs) {
-    for (const part of String(raw ?? '').split(/[,;\n]+/)) {
-      const cleaned = part.trim();
-      if (!cleaned) continue;
-      const addr = normalizeAddress(cleaned);
-      if (!isValidAddress(addr)) throw badRequest(`Invalid guest email address: "${cleaned}"`);
-      if (!seen.has(addr)) {
-        seen.add(addr);
-        out.push(addr);
-        if (out.length > max) throw badRequest(`You can include at most ${max} guest email addresses.`);
+type RecipientInput = string | NamedRecipientInput;
+
+function parseNamedRecipientsStrict(inputs: RecipientInput[], max = 10): Array<{ email: string; name: string }> {
+  const byEmail = new Map<string, { email: string; name: string }>();
+  for (const entry of inputs) {
+    if (typeof entry === 'string') {
+      const trimmed = entry.trim();
+      if (!trimmed) continue;
+      const parsed = parseNamedRecipientString(trimmed);
+      if (!parsed.length) throw badRequest(`Invalid guest email address: "${trimmed}"`);
+      for (const item of parsed) {
+        const addr = normalizeAddress(item.email);
+        if (!isValidAddress(addr)) throw badRequest(`Invalid guest email address: "${item.email}"`);
+        const cleanName = (item.name ?? '').trim().slice(0, 120);
+        const existing = byEmail.get(addr);
+        if (!existing) {
+          byEmail.set(addr, { email: addr, name: cleanName });
+          if (byEmail.size > max) throw badRequest(`You can include at most ${max} guest email addresses.`);
+        } else if (!existing.name && cleanName) {
+          existing.name = cleanName;
+        }
       }
+      continue;
+    }
+
+    const addr = normalizeAddress(entry.email ?? '');
+    if (!isValidAddress(addr)) throw badRequest(`Invalid guest email address: "${entry.email ?? ''}"`);
+    const cleanName = (entry.name ?? '').trim().slice(0, 120);
+    const existing = byEmail.get(addr);
+    if (!existing) {
+      byEmail.set(addr, { email: addr, name: cleanName });
+      if (byEmail.size > max) throw badRequest(`You can include at most ${max} guest email addresses.`);
+    } else if (!existing.name && cleanName) {
+      existing.name = cleanName;
     }
   }
+  return [...byEmail.values()];
+}
+
+async function lookupCrmFullNames(db: D1Database, userId: number, emails: string[]): Promise<Map<string, string>> {
+  const normalized = [...new Set(emails.map((e) => normalizeAddress(e)).filter((e) => isValidAddress(e)))];
+  const out = new Map<string, string>();
+  if (!normalized.length) return out;
+  const rows = await all<{ email: string; full_name: string | null }>(
+    db,
+    `SELECT LOWER(email) AS email, full_name
+       FROM crm_contacts
+      WHERE user_id = ? AND LOWER(email) IN (${placeholders(normalized.length)})`,
+    String(userId),
+    ...normalized,
+  ).catch(() => []);
+  for (const row of rows) {
+    const clean = (row.full_name ?? '').trim();
+    if (clean) out.set(row.email.toLowerCase(), clean);
+  }
   return out;
+}
+
+export async function lookupCrmContactNameForUser(
+  db: D1Database,
+  userId: number,
+  email: string,
+): Promise<string | null> {
+  const addr = normalizeAddress(email);
+  if (!isValidAddress(addr)) return null;
+  const map = await lookupCrmFullNames(db, userId, [addr]);
+  return map.get(addr) ?? null;
 }
 
 export function usernameFromEmail(email: string): string {
@@ -947,10 +998,11 @@ async function createConfirmedBookingInternal(
     startTimeUtc: number;
     endTimeUtc: number;
     guestName: string;
+    primaryGreetingName?: string;
     guestEmail: string;
     guestTimezone: string;
     guestNotes?: string;
-    additionalGuests?: string[];
+    additionalGuests?: RecipientInput[];
     senderModeOverride?: BookingSenderMode;
     companySenderPrefixOverride?: string;
     originUrl?: string;
@@ -971,9 +1023,17 @@ async function createConfirmedBookingInternal(
   if (!isValidAddress(guestEmail)) throw badRequest('Please enter a valid email address.');
 
   const hostNorm = normalizeAddress(ev.mailbox_address);
-  const additionalGuests = parseGuestEmailsStrict(input.additionalGuests ?? [], 10).filter(
-    (addr) => addr !== guestEmail && addr !== hostNorm,
+  const additionalGuestEntries = parseNamedRecipientsStrict(input.additionalGuests ?? [], 10).filter(
+    (g) => g.email !== guestEmail && g.email !== hostNorm,
   );
+  const additionalGuests = additionalGuestEntries.map((g) => g.email);
+
+  // Lookup crm_contacts full_name for primary and additional guests (scoped to host user_id)
+  const crmNames = await lookupCrmFullNames(db, ev.user_id, [guestEmail, ...additionalGuests]);
+  const primaryGreetingName =
+    (input.primaryGreetingName !== undefined ? input.primaryGreetingName.trim() : guestName) ||
+    crmNames.get(guestEmail) ||
+    '';
 
   const effectiveSenderMode = normalizeSenderMode(input.senderModeOverride ?? ev.sender_mode);
   const effectiveCompanyPrefix = sanitizeCompanySenderPrefix(
@@ -1072,11 +1132,16 @@ async function createConfirmedBookingInternal(
     }
   }
 
+  const resolvedAdditionalGuests = additionalGuestEntries.map((g) => ({
+    email: g.email,
+    name: g.name || crmNames.get(g.email) || '',
+  }));
+
   const icsAdditionalAttendees: Array<{ name?: string; email: string; partstat?: 'ACCEPTED' | 'NEEDS-ACTION' | 'DECLINED' }> = [
     ...(sender.includeHostAsAttendee
       ? [{ name: ev.host_name, email: ev.mailbox_address, partstat: 'ACCEPTED' as const }]
       : []),
-    ...additionalGuests.map((email) => ({ email })),
+    ...resolvedAdditionalGuests.map((g) => ({ name: g.name || undefined, email: g.email })),
   ];
 
   const ics = buildIcsInvite({
@@ -1102,7 +1167,7 @@ async function createConfirmedBookingInternal(
     location: locationDisplay,
     organizerName: sender.organizerName,
     organizerEmail: sender.organizerEmail,
-    attendeeName: guestName,
+    attendeeName: primaryGreetingName || guestName,
     attendeeEmail: guestEmail,
     additionalAttendees: icsAdditionalAttendees,
   });
@@ -1116,26 +1181,6 @@ async function createConfirmedBookingInternal(
   const guestAttachments = [icsAttachment, ...staticAttachments];
   const hostBodyName = formatHostBodyName(ev.mailbox_display_name, ev.user_name, ev.mailbox_address);
 
-  const guestText = [
-    `Hi ${guestName},`,
-    '',
-    `Your booking for "${ev.title}" with ${hostBodyName} is confirmed.`,
-    eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
-    '',
-    `When: ${friendlyGuest}`,
-    `Where: ${locationDisplay}`,
-    additionalGuests.length ? `Guests: ${[guestEmail, ...additionalGuests].join(', ')}` : '',
-    guestNotes ? `Notes: ${guestNotes}` : '',
-    autoSignature ? `\nAction required — Review & Sign "${autoSignature.templateTitle}": ${autoSignature.signingUrl}` : '',
-    '',
-    staticAttachments.length
-      ? `Attached: invite.ics and ${staticAttachments.map((a) => a.filename).join(', ')}.`
-      : 'A calendar invite (invite.ics) is attached to this email.',
-    `Need to cancel? ${cancelUrl}`,
-  ]
-    .filter((line, i, arr) => line !== '' || arr[i - 1] !== '')
-    .join('\n');
-
   const signatureCalloutHtml = autoSignature
     ? `<div style="margin:16px 0;padding:14px 16px;border-radius:10px;background:#eef0ff;border:1px solid #c7d2fe;color:#1e1b4b">
         <div style="font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.03em;color:#4338ca;margin-bottom:4px">Document to Review &amp; Sign</div>
@@ -1147,9 +1192,31 @@ async function createConfirmedBookingInternal(
 
   const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
 
-  const guestHtml = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+  const renderGuestBody = (recipientGreetingName: string) => {
+    const greeting = formatPersonalGreeting(recipientGreetingName);
+    const text = [
+      greeting,
+      '',
+      `Your booking for "${ev.title}" with ${hostBodyName} is confirmed.`,
+      eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
+      '',
+      `When: ${friendlyGuest}`,
+      `Where: ${locationDisplay}`,
+      additionalGuests.length ? `Guests: ${[guestEmail, ...additionalGuests].join(', ')}` : '',
+      guestNotes ? `Notes: ${guestNotes}` : '',
+      autoSignature ? `\nAction required — Review & Sign "${autoSignature.templateTitle}": ${autoSignature.signingUrl}` : '',
+      '',
+      staticAttachments.length
+        ? `Attached: invite.ics and ${staticAttachments.map((a) => a.filename).join(', ')}.`
+        : 'A calendar invite (invite.ics) is attached to this email.',
+      `Need to cancel? ${cancelUrl}`,
+    ]
+      .filter((line, i, arr) => line !== '' || arr[i - 1] !== '')
+      .join('\n');
+
+    const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
     ${brandHeaderHtml}
-    <p>Hi ${escapeHtml(guestName)},</p>
+    <p>${escapeHtml(greeting)}</p>
     <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(hostBodyName)} is confirmed.</p>
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
     ${signatureCalloutHtml}
@@ -1161,6 +1228,9 @@ async function createConfirmedBookingInternal(
     }</p>
     <p style="font-size:12px;color:#555">Need to cancel? <a href="${escapeHtml(cancelUrl)}" style="color:#4f46e5;text-decoration:underline">${escapeHtml(cancelUrl)}</a></p>
   </div>`;
+
+    return { text, html };
+  };
 
   const hostText = [
     `New booking confirmed: ${ev.title}`,
@@ -1178,23 +1248,24 @@ async function createConfirmedBookingInternal(
     .filter(Boolean)
     .join('\n');
 
-  // Send confirmation + .ics to primary guest, every additional guest, and host mailbox.
-  const guestTargets: Array<{ name: string; address: string }> = [
-    { name: guestName, address: guestEmail },
-    ...additionalGuests.map((address) => ({ name: '', address })),
+  // Send personalized confirmation + .ics to primary guest, every additional guest, and host mailbox.
+  const guestTargets: Array<{ name: string; address: string; greetingName: string }> = [
+    { name: primaryGreetingName || guestName, address: guestEmail, greetingName: primaryGreetingName },
+    ...resolvedAdditionalGuests.map((g) => ({ name: g.name, address: g.email, greetingName: g.name })),
   ];
 
   const [guestSendResults] = await Promise.all([
     Promise.all(
       guestTargets.map(async (target) => {
+        const body = renderGuestBody(target.greetingName);
         const res = await sendTransactionalEmail(env, {
           mailboxId: ev.mailbox_id,
           from: sender.from,
           replyTo: sender.replyTo,
-          to: [target],
+          to: [{ name: target.name, address: target.address }],
           subject: `Confirmed: ${ev.title} (${friendlyGuest})`,
-          text: guestText,
-          html: guestHtml,
+          text: body.text,
+          html: body.html,
           attachments: guestAttachments,
         });
         return { email: target.address, sent: res.sent, error: res.error };
@@ -1262,7 +1333,7 @@ async function createPublicBookingForEvent(
     guestEmail: string;
     guestTimezone?: string;
     guestNotes?: string;
-    additionalGuests?: string[];
+    additionalGuests?: RecipientInput[];
     originUrl?: string;
   },
 ): Promise<BookingConfirmation> {
@@ -1301,7 +1372,7 @@ export async function createPublicBooking(
     guestEmail: string;
     guestTimezone?: string;
     guestNotes?: string;
-    additionalGuests?: string[];
+    additionalGuests?: RecipientInput[];
     originUrl?: string;
   },
 ): Promise<BookingConfirmation> {
@@ -1615,7 +1686,7 @@ export async function sendHostBookingInvite(
   input: {
     eventTypeId: number;
     mode: 'send_link' | 'book_now';
-    recipients: string[];
+    recipients: RecipientInput[];
     subject?: string;
     message?: string;
     startIso?: string;
@@ -1651,8 +1722,19 @@ export async function sendHostBookingInvite(
   const perm = await assertMailbox(db, user, ev.mailbox_id);
   if (!perm.canSend) throw badRequest('You do not have permission to send from this mailbox.');
 
-  const recipients = parseGuestEmailsStrict(input.recipients, 20);
-  if (!recipients.length) throw badRequest('Enter at least one valid recipient email address.');
+  const parsedRecipients = parseNamedRecipientsStrict(input.recipients, 20);
+  if (!parsedRecipients.length) throw badRequest('Enter at least one valid recipient email address.');
+
+  const crmNames = await lookupCrmFullNames(
+    db,
+    user.id,
+    parsedRecipients.map((r) => r.email),
+  );
+  const recipients = parsedRecipients.map((r) => ({
+    email: r.email,
+    explicitName: r.name,
+    resolvedName: r.name || crmNames.get(r.email) || '',
+  }));
 
   const username = usernameFromEmail(ev.user_email);
   const bookingUrl = await resolveBookingUrlForEvent(env, ev.mailbox_id, username, ev.slug, settings.appUrl);
@@ -1665,15 +1747,20 @@ export async function sendHostBookingInvite(
     const avail = await loadUserAvailabilityInternal(db, ev.user_id);
     const guestTz = input.guestTimezone && isValidTimezone(input.guestTimezone) ? input.guestTimezone : avail.timezone;
 
-    const primaryEmail = recipients[0];
-    const primaryName = primaryEmail.split('@')[0]?.replace(/[._-]+/g, ' ') || primaryEmail;
-    const extraGuests = recipients.slice(1);
+    const primary = recipients[0];
+    const primaryRecordName =
+      primary.resolvedName || primary.email.split('@')[0]?.replace(/[._-]+/g, ' ') || primary.email;
+    const extraGuests = recipients.slice(1).map((r) => ({
+      email: r.email,
+      name: r.explicitName || undefined,
+    }));
 
     const { booking, sentCount, failedRecipients } = await createConfirmedBookingInternal(env, ev, {
       startTimeUtc,
       endTimeUtc,
-      guestName: primaryName,
-      guestEmail: primaryEmail,
+      guestName: primaryRecordName,
+      primaryGreetingName: primary.explicitName,
+      guestEmail: primary.email,
       guestTimezone: guestTz,
       guestNotes: input.guestNotes ?? input.message ?? '',
       additionalGuests: extraGuests,
@@ -1691,7 +1778,7 @@ export async function sendHostBookingInvite(
     };
   }
 
-  // Mode: 'send_link' — send a cleanly formatted invitation with clickable bookings.<domain> link to every recipient.
+  // Mode: 'send_link' — send a personalized formatted invitation with clickable booking link to every recipient.
   const brand = await resolveDomainBrandForMailbox(db, ev.mailbox_id, {
     appUrl: settings.appUrl,
     originUrl: input.originUrl,
@@ -1714,22 +1801,25 @@ export async function sendHostBookingInvite(
   const eventDescriptionEmailHtml = await renderBookingDescriptionEmailHtml(ev.description);
   const subject = (input.subject ?? '').trim().slice(0, 160) || `Book a time: ${ev.title} (${ev.duration_minutes} min)`;
 
-  const text = [
-    `Hi,`,
-    '',
-    `${inviterDisplayName} invited you to schedule "${ev.title}" (${ev.duration_minutes} min).`,
-    personalNote ? `\n${personalNote}` : '',
-    eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
-    '',
-    `Location: ${locationDisplay}`,
-    `Choose a time here: ${bookingUrl}`,
-  ]
-    .filter((line, i, arr) => line !== '' || arr[i - 1] !== '')
-    .join('\n');
+  const results = await Promise.all(
+    recipients.map(async (recip) => {
+      const greeting = formatPersonalGreeting(recip.resolvedName);
+      const text = [
+        greeting,
+        '',
+        `${inviterDisplayName} invited you to schedule "${ev.title}" (${ev.duration_minutes} min).`,
+        personalNote ? `\n${personalNote}` : '',
+        eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
+        '',
+        `Location: ${locationDisplay}`,
+        `Choose a time here: ${bookingUrl}`,
+      ]
+        .filter((line, i, arr) => line !== '' || arr[i - 1] !== '')
+        .join('\n');
 
-  const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+      const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
     ${brandHeaderHtml}
-    <p>Hi,</p>
+    <p>${escapeHtml(greeting)}</p>
     <p><strong>${escapeHtml(inviterDisplayName)}</strong> invited you to schedule <strong>${escapeHtml(ev.title)}</strong> (${ev.duration_minutes} min).</p>
     ${personalNote ? `<blockquote style="border-left:3px solid #d1d5db;margin:12px 0;padding:4px 12px;color:#374151">${escapeHtml(personalNote)}</blockquote>` : ''}
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
@@ -1740,18 +1830,16 @@ export async function sendHostBookingInvite(
     <p style="font-size:12px;color:#555;word-break:break-all">Or open: <a href="${escapeHtml(bookingUrl)}" style="color:#4f46e5">${escapeHtml(bookingUrl)}</a></p>
   </div>`;
 
-  const results = await Promise.all(
-    recipients.map(async (email) => {
       const res = await sendTransactionalEmail(env, {
         mailboxId: ev.mailbox_id,
         from: sender.from,
         replyTo: sender.replyTo,
-        to: [{ name: '', address: email }],
+        to: [{ name: recip.resolvedName, address: recip.email }],
         subject,
         text,
         html,
       });
-      return { email, sent: res.sent, error: res.error };
+      return { email: recip.email, sent: res.sent, error: res.error };
     }),
   );
 
@@ -1765,7 +1853,10 @@ export async function sendHostBookingInvite(
     mailboxId: ev.mailbox_id,
     eventType: 'booking.created',
     title: `Booking Link Sent: ${ev.title}`,
-    description: `Sent to ${sentCount}/${recipients.length} recipient${recipients.length === 1 ? '' : 's'} (${recipients.slice(0, 3).join(', ')}${recipients.length > 3 ? '…' : ''})`,
+    description: `Sent to ${sentCount}/${recipients.length} recipient${recipients.length === 1 ? '' : 's'} (${recipients
+      .slice(0, 3)
+      .map((r) => r.email)
+      .join(', ')}${recipients.length > 3 ? '…' : ''})`,
     actionUrl: '/calendar',
   });
 
@@ -1928,7 +2019,7 @@ export async function createPublicBookingByDomainSlug(
     guestEmail: string;
     guestTimezone?: string;
     guestNotes?: string;
-    additionalGuests?: string[];
+    additionalGuests?: RecipientInput[];
     originUrl?: string;
   },
   username?: string,
