@@ -73,7 +73,7 @@ activityRoutes.get('/activity', async (c) => {
       ? all<ActivityRow>(
           c.env.DB,
           `${SELECT_ACTIVITY}
-            WHERE a.user_id = ? AND a.event_type IN (${placeholders(filterTypes.length)})
+            WHERE a.user_id = ? AND a.is_dismissed = 0 AND a.event_type IN (${placeholders(filterTypes.length)})
             ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
@@ -83,13 +83,17 @@ activityRoutes.get('/activity', async (c) => {
       : all<ActivityRow>(
           c.env.DB,
           `${SELECT_ACTIVITY}
-            WHERE a.user_id = ?
+            WHERE a.user_id = ? AND a.is_dismissed = 0
             ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
           limit,
         ),
-    first<{ cnt: number }>(c.env.DB, 'SELECT COUNT(*) AS cnt FROM activity_logs WHERE user_id = ? AND is_read = 0', uid),
+    first<{ cnt: number }>(
+      c.env.DB,
+      'SELECT COUNT(*) AS cnt FROM activity_logs WHERE user_id = ? AND is_dismissed = 0 AND is_read = 0',
+      uid,
+    ),
   ]);
 
   const payload: ActivityFeedResponse = {
@@ -107,12 +111,16 @@ activityRoutes.get('/activity/unread', async (c) => {
   const limit = Math.min(Math.max(Number(c.req.query('limit')) || 5, 1), 20);
 
   const [unreadRow, latestRows] = await Promise.all([
-    first<{ cnt: number }>(c.env.DB, 'SELECT COUNT(*) AS cnt FROM activity_logs WHERE user_id = ? AND is_read = 0', uid),
+    first<{ cnt: number }>(
+      c.env.DB,
+      'SELECT COUNT(*) AS cnt FROM activity_logs WHERE user_id = ? AND is_dismissed = 0 AND is_read = 0',
+      uid,
+    ),
     since
       ? all<ActivityRow>(
           c.env.DB,
           `${SELECT_ACTIVITY}
-            WHERE a.user_id = ? AND a.is_read = 0 AND a.created_at > ?
+            WHERE a.user_id = ? AND a.is_dismissed = 0 AND a.is_read = 0 AND a.created_at > ?
             ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
@@ -122,7 +130,7 @@ activityRoutes.get('/activity/unread', async (c) => {
       : all<ActivityRow>(
           c.env.DB,
           `${SELECT_ACTIVITY}
-            WHERE a.user_id = ? AND a.is_read = 0
+            WHERE a.user_id = ? AND a.is_dismissed = 0 AND a.is_read = 0
             ORDER BY a.created_at DESC
             LIMIT ?`,
           uid,
@@ -139,15 +147,73 @@ activityRoutes.get('/activity/unread', async (c) => {
 
 activityRoutes.post('/activity/read-all', async (c) => {
   const uid = String(currentUser(c).id);
-  await run(c.env.DB, 'UPDATE activity_logs SET is_read = 1 WHERE user_id = ? AND is_read = 0', uid);
+  await run(c.env.DB, 'UPDATE activity_logs SET is_read = 1 WHERE user_id = ? AND is_dismissed = 0 AND is_read = 0', uid);
   return c.json({ ok: true });
+});
+
+async function clearActivityForUser(db: D1Database, uid: string, scope: 'all' | 'read'): Promise<number> {
+  const readClause = scope === 'read' ? 'AND is_read = 1' : '';
+  // Archive deduplicated follow-up records so daily cron won't re-nudge dismissed items; delete regular rows.
+  const [archived, deleted] = await Promise.all([
+    run(
+      db,
+      `UPDATE activity_logs
+          SET is_dismissed = 1, is_read = 1
+        WHERE user_id = ? AND is_dismissed = 0 AND dedupe_key IS NOT NULL ${readClause}`,
+      uid,
+    ),
+    run(
+      db,
+      `DELETE FROM activity_logs
+        WHERE user_id = ? AND is_dismissed = 0 AND dedupe_key IS NULL ${readClause}`,
+      uid,
+    ),
+  ]);
+  return (archived.meta.changes ?? 0) + (deleted.meta.changes ?? 0);
+}
+
+// Clear all (or read-only via ?scope=read) activity items strictly for the authenticated user.
+// Registered before /activity/:id so DELETE /activity/clear is matched cleanly.
+activityRoutes.delete('/activity/clear', async (c) => {
+  const uid = String(currentUser(c).id);
+  const scope = c.req.query('scope') === 'read' ? 'read' : 'all';
+  const cleared = await clearActivityForUser(c.env.DB, uid, scope);
+  return c.json({ ok: true, cleared });
+});
+
+activityRoutes.post('/activity/clear', async (c) => {
+  const uid = String(currentUser(c).id);
+  const body = (await c.req.json().catch(() => ({}))) as { scope?: string };
+  const scope = (c.req.query('scope') ?? body?.scope) === 'read' ? 'read' : 'all';
+  const cleared = await clearActivityForUser(c.env.DB, uid, scope);
+  return c.json({ ok: true, cleared });
 });
 
 activityRoutes.post('/activity/:id/read', async (c) => {
   const uid = String(currentUser(c).id);
   const id = c.req.param('id');
-  const res = await run(c.env.DB, 'UPDATE activity_logs SET is_read = 1 WHERE id = ? AND user_id = ?', id, uid);
+  const res = await run(c.env.DB, 'UPDATE activity_logs SET is_read = 1 WHERE id = ? AND user_id = ? AND is_dismissed = 0', id, uid);
   if (!res.meta.changes) throw notFound('Activity item not found.');
+  return c.json({ ok: true });
+});
+
+// Dismiss/delete a single activity item strictly belonging to the authenticated user.
+activityRoutes.delete('/activity/:id', async (c) => {
+  const uid = String(currentUser(c).id);
+  const id = c.req.param('id');
+  const existing = await first<{ id: string; dedupe_key: string | null }>(
+    c.env.DB,
+    'SELECT id, dedupe_key FROM activity_logs WHERE id = ? AND user_id = ? AND is_dismissed = 0',
+    id,
+    uid,
+  );
+  if (!existing) throw notFound('Activity item not found.');
+
+  if (existing.dedupe_key) {
+    await run(c.env.DB, 'UPDATE activity_logs SET is_dismissed = 1, is_read = 1 WHERE id = ? AND user_id = ?', id, uid);
+  } else {
+    await run(c.env.DB, 'DELETE FROM activity_logs WHERE id = ? AND user_id = ?', id, uid);
+  }
   return c.json({ ok: true });
 });
 

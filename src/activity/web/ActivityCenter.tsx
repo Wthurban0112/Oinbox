@@ -3,7 +3,7 @@
 //   - Slide-over Activity Center drawer with type filters, Mark all as read, manual Run Follow-Ups trigger,
 //     and Browser Desktop Notifications toggle (native Notification API)
 //   - Visibility-aware 20-second polling of /api/activity/unread + sleek bottom-right live pop-up banners
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -20,9 +20,10 @@ import {
   Mail,
   RefreshCw,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
-import { errorText, get, post } from '../../web/lib/api';
+import { del, errorText, get, post } from '../../web/lib/api';
 import { timeAgo } from '../../web/lib/format';
 import { cn } from '../../web/lib/utils';
 import { Button } from '../../web/components/ui/button';
@@ -90,6 +91,7 @@ export function ActivityCenter() {
   const [popups, setPopups] = useState<ActivityLogItem[]>([]);
   const [runningFollowups, setRunningFollowups] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
   const [desktopNotifs, setDesktopNotifs] = useState<boolean>(readDesktopNotifPref);
 
   const initializedRef = useRef(false);
@@ -266,6 +268,60 @@ export function ActivityCenter() {
     }
   };
 
+  const handleDismissItem = async (e: MouseEvent, item: ActivityLogItem) => {
+    e.stopPropagation();
+    dismissPopup(item.id);
+    const prevSnapshots = qc.getQueriesData<ActivityFeedResponse>({ queryKey: ['activity', 'feed'] });
+    const prevUnread = unreadCount;
+
+    // Optimistic removal across all cached filter views
+    qc.setQueriesData<ActivityFeedResponse>({ queryKey: ['activity', 'feed'] }, (old) => {
+      if (!old) return old;
+      const nextItems = old.items.filter((x) => x.id !== item.id);
+      const nextUnread = item.isRead ? old.unreadCount : Math.max(0, old.unreadCount - 1);
+      return { items: nextItems, unreadCount: nextUnread };
+    });
+    if (!item.isRead) setUnreadCount((c) => Math.max(0, c - 1));
+
+    try {
+      await del(`/activity/${encodeURIComponent(item.id)}`);
+      void qc.invalidateQueries({ queryKey: ['activity'] });
+    } catch (err) {
+      // Roll back optimistic state on error
+      for (const [key, data] of prevSnapshots) {
+        qc.setQueryData(key, data);
+      }
+      setUnreadCount(prevUnread);
+      toast.error(errorText(err));
+    }
+  };
+
+  const handleClearAll = async () => {
+    setClearingAll(true);
+    const prevSnapshots = qc.getQueriesData<ActivityFeedResponse>({ queryKey: ['activity', 'feed'] });
+    const prevUnread = unreadCount;
+
+    qc.setQueriesData<ActivityFeedResponse>({ queryKey: ['activity', 'feed'] }, () => ({
+      items: [],
+      unreadCount: 0,
+    }));
+    setUnreadCount(0);
+    setPopups([]);
+
+    try {
+      await del('/activity/clear');
+      void qc.invalidateQueries({ queryKey: ['activity'] });
+    } catch (err) {
+      for (const [key, data] of prevSnapshots) {
+        qc.setQueryData(key, data);
+      }
+      setUnreadCount(prevUnread);
+      toast.error(errorText(err));
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   const handleRunFollowups = async () => {
     setRunningFollowups(true);
     try {
@@ -366,7 +422,7 @@ export function ActivityCenter() {
             </div>
 
             {/* Action Controls Row */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/40 px-4 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border bg-surface-2/40 px-4 py-2">
               <Button
                 size="xs"
                 icon={<RefreshCw className={cn('h-3.5 w-3.5', runningFollowups && 'animate-spin')} />}
@@ -375,16 +431,29 @@ export function ActivityCenter() {
               >
                 Check Follow-Ups
               </Button>
-              <Button
-                size="xs"
-                variant="ghost"
-                icon={<CheckCheck className="h-3.5 w-3.5" />}
-                disabled={unreadCount === 0 || markingAll}
-                loading={markingAll}
-                onClick={() => void handleMarkAllRead()}
-              >
-                Mark all as read
-              </Button>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={<CheckCheck className="h-3.5 w-3.5" />}
+                  disabled={unreadCount === 0 || markingAll || clearingAll}
+                  loading={markingAll}
+                  onClick={() => void handleMarkAllRead()}
+                >
+                  Mark all as read
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  icon={<Trash2 className="h-3.5 w-3.5" />}
+                  disabled={(items.length === 0 && unreadCount === 0) || clearingAll}
+                  loading={clearingAll}
+                  onClick={() => void handleClearAll()}
+                  className="hover:text-danger"
+                >
+                  Clear all
+                </Button>
+              </div>
             </div>
 
             {/* Filter Pills */}
@@ -433,37 +502,50 @@ export function ActivityCenter() {
                         })
                       : null;
                     return (
-                      <button
+                      <div
                         key={item.id}
-                        type="button"
-                        onClick={() => void openActivityItem(item)}
                         className={cn(
-                          'flex w-full items-start gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2/70',
+                          'group relative flex items-start transition-colors hover:bg-surface-2/70',
                           !item.isRead && 'bg-primary-soft/25',
                         )}
                       >
-                        <div className={cn('mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg', bg)}>
-                          <Icon className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <span className={cn('text-[13px] leading-snug', item.isRead ? 'font-medium text-fg' : 'font-semibold text-fg')}>
-                              {item.title}
-                            </span>
-                            {!item.isRead && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />}
+                        <button
+                          type="button"
+                          onClick={() => void openActivityItem(item)}
+                          className="flex min-w-0 flex-1 items-start gap-3 py-3 pr-9 pl-4 text-left"
+                        >
+                          <div className={cn('mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg', bg)}>
+                            <Icon className="h-4 w-4" />
                           </div>
-                          {item.description && <p className="line-clamp-2 text-xs text-muted">{item.description}</p>}
-                          <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-faint">
-                            {brand && <BrandBadge label={brand.label} color={brand.color} size="xs" />}
-                            <span>{timeAgo(createdMs)}</span>
-                            {item.actionUrl && (
-                              <span className="inline-flex items-center gap-0.5 text-primary-text">
-                                Open <ExternalLink className="h-2.5 w-2.5" />
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className={cn('text-[13px] leading-snug', item.isRead ? 'font-medium text-fg' : 'font-semibold text-fg')}>
+                                {item.title}
                               </span>
-                            )}
+                              {!item.isRead && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-primary" />}
+                            </div>
+                            {item.description && <p className="line-clamp-2 text-xs text-muted">{item.description}</p>}
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-faint">
+                              {brand && <BrandBadge label={brand.label} color={brand.color} size="xs" />}
+                              <span>{timeAgo(createdMs)}</span>
+                              {item.actionUrl && (
+                                <span className="inline-flex items-center gap-0.5 text-primary-text">
+                                  Open <ExternalLink className="h-2.5 w-2.5" />
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleDismissItem(e, item)}
+                          aria-label={`Dismiss ${item.title}`}
+                          title="Dismiss notification"
+                          className="absolute top-2.5 right-2.5 grid h-6 w-6 place-items-center rounded-md text-faint opacity-100 transition-opacity hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 md:opacity-0 md:group-hover:opacity-100"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
