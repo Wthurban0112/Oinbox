@@ -22,6 +22,7 @@ import {
   listTemplates,
   resendRequestEmail,
   updateTemplate,
+  useStarterTemplate,
 } from './service';
 
 const fieldSchema = z.object({
@@ -45,7 +46,7 @@ const createTemplateSchema = z.object({
   mailboxId: z.number().int().positive().nullable().optional(),
   title: z.string().trim().min(1).max(160),
   description: z.string().max(2000).optional(),
-  mode: z.enum(['upload', 'starter_nda']),
+  mode: z.enum(['upload', 'starter_nda', 'starter_poa']),
   pdfBase64: z.string().max(22_000_000).optional(),
   fields: z.array(fieldSchema).max(100).optional(),
   governingLaw: z.string().max(120).optional(),
@@ -55,6 +56,12 @@ const createTemplateSchema = z.object({
   postSignDeliveryMode: z.enum(['separate_attachment', 'merge_into_pdf']).optional(),
   postSignBookingUrl: z.string().trim().max(500).nullable().optional(),
   postSignMessage: z.string().max(2000).optional(),
+});
+
+const useStarterSchema = z.object({
+  kind: z.enum(['starter_nda', 'starter_poa']),
+  mailboxId: z.number().int().positive().nullable().optional(),
+  governingLaw: z.string().max(120).optional(),
 });
 
 const updateTemplateSchema = z.object({
@@ -94,6 +101,12 @@ esignRoutes.get('/esign/templates', async (c) => {
 esignRoutes.post('/esign/templates', async (c) => {
   const input = await parseBody(c, createTemplateSchema);
   return c.json(await createTemplate(c.env, currentUser(c), input), 201);
+});
+
+esignRoutes.post('/esign/templates/starter', async (c) => {
+  const input = await parseBody(c, useStarterSchema);
+  const res = await useStarterTemplate(c.env, currentUser(c), input);
+  return c.json(res, res.created ? 201 : 200);
 });
 
 esignRoutes.patch('/esign/templates/:id', async (c) => {
@@ -170,7 +183,13 @@ esignRoutes.get('/esign/requests/:id/pdf', async (c) => {
   });
 });
 
-// REST aliases under /api/documents/* for deleting contracts and contract templates.
+// REST aliases under /api/documents/* for starter templates and deleting contracts/templates.
+esignRoutes.post('/documents/templates/starter', async (c) => {
+  const input = await parseBody(c, useStarterSchema);
+  const res = await useStarterTemplate(c.env, currentUser(c), input);
+  return c.json(res, res.created ? 201 : 200);
+});
+
 esignRoutes.delete('/documents/templates/:id', async (c) => {
   await deleteTemplate(c.env, currentUser(c), intParam(c, 'id'));
   return c.json({ ok: true });
