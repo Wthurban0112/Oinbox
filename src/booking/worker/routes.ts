@@ -71,6 +71,7 @@ const eventTypeSchema = z.object({
   senderMode: z.enum(['user', 'company']).optional(),
   companySenderPrefix: z.string().trim().max(64).optional(),
   linkedSignatureTemplateId: z.string().trim().max(64).nullable().optional(),
+  timezone: z.string().trim().max(80).optional(),
 });
 
 const updateEventTypeSchema = eventTypeSchema.partial();
@@ -89,8 +90,13 @@ const recipientEntrySchema = z.union([
   }),
 ]);
 
+function requestCfTimezone(req: Request): string | undefined {
+  const cf = (req as unknown as { cf?: { timezone?: unknown } }).cf;
+  return typeof cf?.timezone === 'string' && cf.timezone.trim() ? cf.timezone.trim() : undefined;
+}
+
 bookingRoutes.get('/booking/availability', async (c) => {
-  return c.json(await getUserAvailability(c.env, currentUser(c)));
+  return c.json(await getUserAvailability(c.env, currentUser(c), requestCfTimezone(c.req.raw)));
 });
 
 bookingRoutes.put('/booking/availability', async (c) => {
@@ -99,7 +105,7 @@ bookingRoutes.put('/booking/availability', async (c) => {
 });
 
 bookingRoutes.get('/bookings/availability', async (c) => {
-  return c.json(await getUserAvailability(c.env, currentUser(c)));
+  return c.json(await getUserAvailability(c.env, currentUser(c), requestCfTimezone(c.req.raw)));
 });
 
 bookingRoutes.put('/bookings/availability', async (c) => {
@@ -128,7 +134,8 @@ bookingRoutes.get('/booking/event-types', async (c) => {
 
 bookingRoutes.post('/booking/event-types', async (c) => {
   const input = await parseBody(c, eventTypeSchema);
-  return c.json(await createEventType(c.env, currentUser(c), input), 201);
+  const timezone = input.timezone || requestCfTimezone(c.req.raw);
+  return c.json(await createEventType(c.env, currentUser(c), { ...input, timezone }), 201);
 });
 
 bookingRoutes.patch('/booking/event-types/:id', async (c) => {

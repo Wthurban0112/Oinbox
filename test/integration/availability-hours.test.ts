@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Client, setupInstance } from '../helpers/client';
 import { useFakeApis } from '../helpers/fake';
 import { ensureBookingTables } from '../../src/booking/worker/schema';
+import { computeSlotsFromAvailability, dayOfWeekInTimezone, zonedMinutesToUtc } from '../../src/booking/worker/slots';
 
 const fakes = useFakeApis();
 
@@ -209,5 +210,74 @@ describe('Weekly Availability Hours, Split Shifts, Buffers & Timezone Slot Enfor
       (d) => d.dayOfWeek === 2,
     )!;
     expect(tuesday.intervals).toEqual([{ startTime: '08:30', endTime: '16:30' }]);
+  });
+
+  it('converts 10:30 AM – 6:00 PM in America/Los_Angeles to true UTC slots (displaying 10:30 AM – 5:30 PM PT, never 2:30 AM) across Standard Time & DST, and seeds new event types with host timezone', async () => {
+    const admin = new Client();
+    await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+    await ensureBookingTables(env.DB);
+
+    // Creating first event type with browser timezone seeds availability in America/Los_Angeles (not UTC!)
+    const et = await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      slug: 'pacific-call',
+      title: 'Pacific Intro Call',
+      durationMinutes: 30,
+      timezone: 'America/Los_Angeles',
+    });
+    expect(et.slug).toBe('pacific-call');
+
+    const seededAvail = await admin.get('/api/bookings/availability');
+    expect(seededAvail.timezone).toBe('America/Los_Angeles');
+    expect(seededAvail.isConfigured).toBe(true);
+
+    // Set 10:30 AM – 6:00 PM Pacific Time on weekdays
+    await admin.put('/api/bookings/availability', {
+      timezone: 'America/Los_Angeles',
+      bufferMinutes: 0,
+      days: [0, 1, 2, 3, 4, 5, 6].map((dow) => ({
+        dayOfWeek: dow,
+        isEnabled: dow >= 1 && dow <= 5,
+        intervals: [{ startTime: '10:30', endTime: '18:00' }],
+      })),
+    });
+
+    const anon = new Client();
+    const monday = nextMondayDate();
+    const { slots } = await anon.get(`/api/public/book/admin/pacific-call/slots?from=${monday}&to=${monday}`);
+    const list = slots as Array<{ startTimeUtc: number; endTimeUtc: number; startIso: string }>;
+    expect(list.length).toBe(15); // 10:30, 11:00, ..., 17:30 (7.5 hours / 30 min = 15 slots)
+
+    const fmtPt = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    // First slot MUST display 10:30 AM in America/Los_Angeles (18:30Z in PST), NEVER 2:30 AM!
+    expect(list[0].startIso).toBe(`${monday}T18:30:00.000Z`);
+    expect(fmtPt.format(new Date(list[0].startTimeUtc))).toBe('10:30 AM');
+    // Last slot MUST display 5:30 PM in America/Los_Angeles (ending at 6:00 PM PT)
+    expect(fmtPt.format(new Date(list[list.length - 1].startTimeUtc))).toBe('5:30 PM');
+    expect(fmtPt.format(new Date(list[list.length - 1].endTimeUtc))).toBe('6:00 PM');
+
+    // DST check: July 15, 2026 (Wednesday, PDT = UTC-7) -> 10:30 AM PDT = 17:30Z
+    const summerSlots = computeSlotsFromAvailability({
+      timezone: 'America/Los_Angeles',
+      days: [{ dayOfWeek: 3, startTime: '10:30', endTime: '18:00', isEnabled: true }],
+      durationMinutes: 30,
+      busyIntervals: [],
+      fromDate: '2026-07-15',
+      toDate: '2026-07-15',
+      nowMs: Date.UTC(2026, 6, 1, 0, 0, 0),
+    });
+    expect(summerSlots[0].startIso).toBe('2026-07-15T17:30:00.000Z');
+    expect(fmtPt.format(new Date(summerSlots[0].startTimeUtc))).toBe('10:30 AM');
+
+    // Spring-forward DST day check: March 8, 2026 (Sunday) 08:00 AM PDT in America/Los_Angeles = 15:00Z
+    expect(dayOfWeekInTimezone('2026-03-08', 'America/Los_Angeles')).toBe(0);
+    const dstMorningUtc = zonedMinutesToUtc('2026-03-08', 8 * 60, 'America/Los_Angeles');
+    expect(new Date(dstMorningUtc).toISOString()).toBe('2026-03-08T15:00:00.000Z');
+    expect(fmtPt.format(new Date(dstMorningUtc))).toBe('8:00 AM');
   });
 });

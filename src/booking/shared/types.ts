@@ -64,6 +64,7 @@ export interface UserAvailability {
   timezone: string;
   bufferMinutes: number;
   days: AvailabilityDay[];
+  isConfigured?: boolean;
 }
 
 export interface BookingEventAttachment {

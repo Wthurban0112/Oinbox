@@ -46,21 +46,23 @@ function tzParts(epochMs: number, timeZone: string) {
   };
 }
 
-// Converts a wall-clock YYYY-MM-DD + minutes-from-midnight in `timeZone` into UTC epoch ms.
+// Converts a wall-clock YYYY-MM-DD + minutes-from-midnight in `timeZone` into true UTC epoch ms.
+// Uses iterative Intl.DateTimeFormat offset convergence (3 passes handles DST transitions cleanly).
 export function zonedMinutesToUtc(dateStr: string, minutes: number, timeZone: string): number {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
   if (!match) throw badRequest('Date must be in YYYY-MM-DD format.');
+  const tz = isValidTimezone(timeZone) ? timeZone : 'UTC';
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
   const hour = Math.floor(minutes / 60);
   const minute = minutes % 60;
 
-  let guess = Date.UTC(year, month - 1, day, hour, minute, 0);
-  for (let i = 0; i < 2; i++) {
-    const actual = tzParts(guess, timeZone);
+  const desiredAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let guess = desiredAsUtc;
+  for (let i = 0; i < 3; i++) {
+    const actual = tzParts(guess, tz);
     const actualAsUtc = Date.UTC(actual.year, actual.month - 1, actual.day, actual.hour, actual.minute, actual.second);
-    const desiredAsUtc = Date.UTC(year, month - 1, day, hour, minute, 0);
     const diff = desiredAsUtc - actualAsUtc;
     if (diff === 0) break;
     guess += diff;
@@ -69,7 +71,8 @@ export function zonedMinutesToUtc(dateStr: string, minutes: number, timeZone: st
 }
 
 export function formatDateInTz(epochMs: number, timeZone: string): string {
-  const p = tzParts(epochMs, timeZone);
+  const tz = isValidTimezone(timeZone) ? timeZone : 'UTC';
+  const p = tzParts(epochMs, tz);
   return `${String(p.year).padStart(4, '0')}-${String(p.month).padStart(2, '0')}-${String(p.day).padStart(2, '0')}`;
 }
 
@@ -79,7 +82,22 @@ export function addDays(dateStr: string, delta: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 }
 
-function dayOfWeekForDate(dateStr: string): number {
+const WEEKDAY_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+// Resolves the day of week (0=Sun..6=Sat) for YYYY-MM-DD at noon in the host's configured IANA timezone.
+export function dayOfWeekInTimezone(dateStr: string, timeZone: string): number {
+  const tz = isValidTimezone(timeZone) ? timeZone : 'UTC';
+  const noonUtc = zonedMinutesToUtc(dateStr, 720, tz);
+  const short = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(new Date(noonUtc));
+  if (short in WEEKDAY_INDEX) return WEEKDAY_INDEX[short];
   const [y, m, d] = dateStr.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
 }
@@ -143,7 +161,7 @@ export function computeSlotsFromAvailability(params: {
   const clampedTo = toDate > maxDate ? maxDate : toDate;
   if (clampedFrom > clampedTo) return [];
 
-  const maxSpanEnd = addDays(clampedFrom, 31);
+  const maxSpanEnd = addDays(clampedFrom, 35);
   const finalTo = clampedTo > maxSpanEnd ? maxSpanEnd : clampedTo;
 
   const dayMap = new Map(days.map((d) => [d.dayOfWeek, d]));
@@ -156,7 +174,7 @@ export function computeSlotsFromAvailability(params: {
   const seenStarts = new Set<number>();
   let cursor = clampedFrom;
   while (cursor <= finalTo) {
-    const dow = dayOfWeekForDate(cursor);
+    const dow = dayOfWeekInTimezone(cursor, tz);
     const rule = dayMap.get(dow);
     if (rule && rule.isEnabled) {
       const rawIntervals =

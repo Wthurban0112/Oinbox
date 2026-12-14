@@ -253,7 +253,12 @@ export function AvailabilityEditor({ initial, onSaved }: { initial: UserAvailabi
     }
   }, []);
 
-  const [timezone, setTimezone] = useState(initial.timezone);
+  const resolvedInitialTz =
+    !initial.isConfigured && initial.timezone === 'UTC' && detectedTz !== 'UTC'
+      ? detectedTz
+      : initial.timezone;
+
+  const [timezone, setTimezone] = useState(resolvedInitialTz);
   const [bufferMinutes, setBufferMinutes] = useState<number>(initial.bufferMinutes ?? 0);
   const [days, setDays] = useState(() => normalizeDayState(initial.days));
   const [use24h, setUse24h] = useState(false);
@@ -263,11 +268,15 @@ export function AvailabilityEditor({ initial, onSaved }: { initial: UserAvailabi
   const toast = useToast();
 
   useEffect(() => {
-    setTimezone(initial.timezone);
+    setTimezone(
+      !initial.isConfigured && initial.timezone === 'UTC' && detectedTz !== 'UTC'
+        ? detectedTz
+        : initial.timezone,
+    );
     setBufferMinutes(initial.bufferMinutes ?? 0);
     setDays(normalizeDayState(initial.days));
     setValidationError('');
-  }, [initial]);
+  }, [initial, detectedTz]);
 
   const dayErrors = useMemo(() => {
     const map = new Map<number, string>();
@@ -367,6 +376,20 @@ export function AvailabilityEditor({ initial, onSaved }: { initial: UserAvailabi
       />
       <div className="space-y-5 p-5">
         {validationError && <Alert tone="danger">{validationError}</Alert>}
+
+        {timezone === 'UTC' && detectedTz && detectedTz !== 'UTC' && (
+          <Alert tone="warning" title={`Availability timezone is set to UTC (your browser is in ${detectedTz})`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Hours saved in UTC are shifted by your local offset on public booking links. Switch to{' '}
+                <strong>{detectedTz}</strong> and save so your working hours match your local clock.
+              </span>
+              <Button type="button" size="xs" variant="primary" onClick={() => setTimezone(detectedTz)}>
+                Switch to {detectedTz}
+              </Button>
+            </div>
+          </Alert>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Your timezone" hint="Searchable IANA timezone used to interpret your weekly hours.">
