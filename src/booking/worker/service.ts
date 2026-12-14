@@ -451,7 +451,10 @@ function parseDayIntervalsJson(
 async function loadUserAvailabilityInternal(
   db: D1Database,
   userId: number,
-): Promise<{ timezone: string; bufferMinutes: number; days: AvailabilityDay[] }> {
+  fallbackTimezone?: string | null,
+): Promise<{ timezone: string; bufferMinutes: number; days: AvailabilityDay[]; isConfigured: boolean }> {
+  const safeFallback =
+    fallbackTimezone && isValidTimezone(fallbackTimezone.trim()) ? fallbackTimezone.trim() : 'UTC';
   const rows = await all<AvailabilityRow>(
     db,
     'SELECT * FROM booking_availability WHERE user_id = ? ORDER BY day_of_week ASC',
@@ -459,16 +462,22 @@ async function loadUserAvailabilityInternal(
   );
   if (!rows.length) {
     return {
-      timezone: 'UTC',
+      timezone: safeFallback,
       bufferMinutes: 0,
       days: defaultAvailabilityDays().map((d) => ({
         ...d,
         intervals: [{ startTime: d.startTime, endTime: d.endTime }],
       })),
+      isConfigured: false,
     };
   }
   const byDay = new Map(rows.map((r) => [r.day_of_week, r]));
-  const timezone = isValidTimezone(rows[0].timezone) ? rows[0].timezone : 'UTC';
+  const preferredTzRow = rows.find((r) => r.timezone && r.timezone !== 'UTC' && isValidTimezone(r.timezone));
+  const timezone = preferredTzRow
+    ? preferredTzRow.timezone
+    : isValidTimezone(rows[0].timezone)
+      ? rows[0].timezone
+      : safeFallback;
   const rawBuffer = rows.find((r) => typeof r.buffer_minutes === 'number')?.buffer_minutes ?? 0;
   const bufferMinutes = Math.max(0, Math.min(120, Math.round(rawBuffer)));
   const days: AvailabilityDay[] = [0, 1, 2, 3, 4, 5, 6].map((dow) => {
@@ -491,18 +500,27 @@ async function loadUserAvailabilityInternal(
       intervals,
     };
   });
-  return { timezone, bufferMinutes, days };
+  return { timezone, bufferMinutes, days, isConfigured: true };
 }
 
 // ── Authenticated Availability CRUD ──────────────────────────────────────────────────────────
 
-export async function getUserAvailability(env: Env, user: SessionUser): Promise<UserAvailability> {
-  const { timezone, bufferMinutes, days } = await loadUserAvailabilityInternal(env.DB, user.id);
+export async function getUserAvailability(
+  env: Env,
+  user: SessionUser,
+  fallbackTimezone?: string | null,
+): Promise<UserAvailability> {
+  const { timezone, bufferMinutes, days, isConfigured } = await loadUserAvailabilityInternal(
+    env.DB,
+    user.id,
+    fallbackTimezone,
+  );
   return {
     username: usernameFromEmail(user.email),
     timezone,
     bufferMinutes,
     days,
+    isConfigured,
   };
 }
 
@@ -763,6 +781,7 @@ export async function createEventType(
     senderMode?: BookingSenderMode;
     companySenderPrefix?: string;
     linkedSignatureTemplateId?: string | null;
+    timezone?: string;
   },
 ): Promise<BookingEventType> {
   const db = env.DB;
@@ -809,10 +828,11 @@ export async function createEventType(
     now,
   );
 
-  // Seed default availability rows if this user has none yet.
+  // Seed default availability rows if this user has none yet (using host's detected IANA timezone, not raw UTC).
   const hasAvail = await first(db, 'SELECT 1 FROM booking_availability WHERE user_id = ? LIMIT 1', user.id);
   if (!hasAvail) {
-    await saveUserAvailability(env, user, { timezone: 'UTC', days: defaultAvailabilityDays() });
+    const seedTz = input.timezone && isValidTimezone(input.timezone.trim()) ? input.timezone.trim() : 'UTC';
+    await saveUserAvailability(env, user, { timezone: seedTz, days: defaultAvailabilityDays() });
   }
 
   const list = await listEventTypes(env, user);

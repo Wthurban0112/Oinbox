@@ -648,7 +648,14 @@ function EventTypeDialog({
       if (initial) {
         await patch(`/booking/event-types/${initial.id}`, payload);
       } else {
-        const created = await post<BookingEventType>('/booking/event-types', payload);
+        const browserTz = (() => {
+          try {
+            return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+          } catch {
+            return undefined;
+          }
+        })();
+        const created = await post<BookingEventType>('/booking/event-types', { ...payload, timezone: browserTz });
         for (const file of queuedFiles) {
           const fd = new FormData();
           fd.append('file', file);

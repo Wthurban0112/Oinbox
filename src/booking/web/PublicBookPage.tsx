@@ -21,11 +21,37 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+function shiftDateYmd(year: number, monthIndex: number, day: number): string {
+  const dt = new Date(Date.UTC(year, monthIndex, day));
+  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+}
+
 function monthRange(year: number, monthIndex: number) {
   const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
   const firstDow = new Date(Date.UTC(year, monthIndex, 1)).getUTCDay();
   const ym = `${year}-${pad2(monthIndex + 1)}`;
-  return { from: `${ym}-01`, to: `${ym}-${pad2(daysInMonth)}`, daysInMonth, firstDow };
+  // Pad by 1 day on each edge so visitors in any timezone relative to the host see all boundary slots.
+  const fetchFrom = shiftDateYmd(year, monthIndex, 0);
+  const fetchTo = shiftDateYmd(year, monthIndex, daysInMonth + 1);
+  return { ym, from: `${ym}-01`, to: `${ym}-${pad2(daysInMonth)}`, fetchFrom, fetchTo, daysInMonth, firstDow };
+}
+
+function formatDateKeyInTz(epochMs: number, tz: string): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(epochMs));
+  let year = '';
+  let month = '';
+  let day = '';
+  for (const p of parts) {
+    if (p.type === 'year') year = p.value;
+    else if (p.type === 'month') month = p.value;
+    else if (p.type === 'day') day = p.value;
+  }
+  return `${year}-${month}-${day}`;
 }
 
 function formatSlotTime(epochMs: number, tz: string): string {
@@ -66,8 +92,8 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
   const [loadError, setLoadError] = useState('');
 
   const now = new Date();
-  const [viewYear, setViewYear] = useState(now.getUTCFullYear());
-  const [viewMonth, setViewMonth] = useState(now.getUTCMonth());
+  const [viewYear, setViewYear] = useState(now.getFullYear());
+  const [viewMonth, setViewMonth] = useState(now.getMonth());
   const [slots, setSlots] = useState<AvailableSlot[]>([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
 
@@ -114,13 +140,13 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
     };
   }, [apiBasePath]);
 
-  const { from, to, daysInMonth, firstDow } = useMemo(() => monthRange(viewYear, viewMonth), [viewYear, viewMonth]);
+  const { ym, fetchFrom, fetchTo, daysInMonth, firstDow } = useMemo(() => monthRange(viewYear, viewMonth), [viewYear, viewMonth]);
 
   useEffect(() => {
     if (!info) return;
     let alive = true;
     setSlotsLoading(true);
-    get<{ slots: AvailableSlot[] }>(`${apiBasePath}/slots?from=${from}&to=${to}`)
+    get<{ slots: AvailableSlot[] }>(`${apiBasePath}/slots?from=${fetchFrom}&to=${fetchTo}`)
       .then((data) => {
         if (!alive) return;
         setSlots(data.slots);
@@ -134,19 +160,23 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
     return () => {
       alive = false;
     };
-  }, [info, apiBasePath, from, to]);
+  }, [info, apiBasePath, fetchFrom, fetchTo]);
 
   const slotsByDate = useMemo(() => {
     const map = new Map<string, AvailableSlot[]>();
-    const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: guestTz, year: 'numeric', month: '2-digit', day: '2-digit' });
+    const monthPrefix = `${ym}-`;
     for (const s of slots) {
-      const key = fmt.format(new Date(s.startTimeUtc));
+      const key = formatDateKeyInTz(s.startTimeUtc, guestTz);
+      if (!key.startsWith(monthPrefix)) continue;
       const list = map.get(key) ?? [];
       list.push(s);
       map.set(key, list);
     }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.startTimeUtc - b.startTimeUtc);
+    }
     return map;
-  }, [slots, guestTz]);
+  }, [slots, guestTz, ym]);
 
   useEffect(() => {
     if (!selectedDate || !slotsByDate.has(selectedDate)) {
