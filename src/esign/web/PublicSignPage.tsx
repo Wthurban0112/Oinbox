@@ -3,7 +3,7 @@ import { useParams } from 'react-router';
 import { Calendar, CheckCircle2, Clock, Download, Eraser, Lock, PenTool, ShieldCheck, Type, XCircle } from 'lucide-react';
 import { errorText, get, post } from '../../web/lib/api';
 import { Button } from '../../web/components/ui/button';
-import { Checkbox, Field, Input } from '../../web/components/ui/form';
+import { Checkbox, Field, Input, Textarea } from '../../web/components/ui/form';
 import { Alert, Badge, Card, PageSpinner, StatusPill } from '../../web/components/ui/misc';
 import { LogoMark } from '../../web/components/Logo';
 import type { FieldSubmissionValue, PublicSigningRequest, SignatureField } from '../shared/types';
@@ -192,7 +192,11 @@ export default function PublicSignPage() {
     const submissions: FieldSubmissionValue[] =
       doc.fields.length > 0
         ? doc.fields.map((f) => {
-            if (f.type === 'signature') return { fieldId: f.id, mode: sigMode, value: activeSignatureValue };
+            if (f.type === 'signature') {
+              return f.required
+                ? { fieldId: f.id, mode: sigMode, value: activeSignatureValue }
+                : (fieldValues[f.id] ?? { fieldId: f.id, value: '' });
+            }
             if (f.type === 'initials') return { fieldId: f.id, mode: 'typed', value: fieldValues[f.id]?.value || typedInitials || initialsOf(signerName) };
             return fieldValues[f.id] ?? { fieldId: f.id, value: '' };
           })
@@ -465,12 +469,21 @@ export default function PublicSignPage() {
 
                 {textAndDateFields.map((f) => (
                   <Field key={f.id} label={`${f.label}${f.required ? ' *' : ''}`}>
-                    <Input
-                      type={f.type === 'date' ? 'date' : 'text'}
-                      value={fieldValues[f.id]?.value ?? ''}
-                      onChange={(e) => handleTextChange(f, e.target.value)}
-                      required={f.required}
-                    />
+                    {f.type === 'text' && f.height >= 0.06 ? (
+                      <Textarea
+                        rows={3}
+                        value={fieldValues[f.id]?.value ?? ''}
+                        onChange={(e) => handleTextChange(f, e.target.value)}
+                        required={f.required}
+                      />
+                    ) : (
+                      <Input
+                        type={f.type === 'date' ? 'date' : 'text'}
+                        value={fieldValues[f.id]?.value ?? ''}
+                        onChange={(e) => handleTextChange(f, e.target.value)}
+                        required={f.required}
+                      />
+                    )}
                   </Field>
                 ))}
 

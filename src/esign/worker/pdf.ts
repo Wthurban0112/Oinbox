@@ -17,7 +17,7 @@ export function pdfSafeText(raw: string): string {
     .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '');
 }
 
-function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
+export function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
   const safe = pdfSafeText(text);
   const out: string[] = [];
   for (const para of safe.split('\n')) {
@@ -41,7 +41,7 @@ function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): 
   return out;
 }
 
-function drawWrapped(
+export function drawWrapped(
   page: PDFPage,
   text: string,
   opts: { x: number; y: number; maxWidth: number; font: PDFFont; size: number; lineHeight?: number; color?: ReturnType<typeof rgb> },
@@ -64,7 +64,7 @@ function decodePngDataUrl(dataUrl: string): Uint8Array {
   return new Uint8Array(Buffer.from(match[1], 'base64'));
 }
 
-async function embedBrandLogo(
+export async function embedBrandLogo(
   doc: PDFDocument,
   bytes?: Uint8Array | null,
   mime?: 'image/png' | 'image/jpeg' | null,
@@ -389,6 +389,25 @@ export async function sealPdfWithFieldsAndCertificate(
         font: fontItalic,
         color: rgb(0.07, 0.12, 0.26),
       });
+    } else if (field.type === 'text' && fh >= 38) {
+      const text = pdfSafeText(sub.value.trim()).slice(0, 1200);
+      const fontSize = 9.2;
+      const lineHeight = 12.5;
+      const maxLines = Math.max(1, Math.floor((fh - 8) / lineHeight));
+      const lines = wrapText(text, fontRegular, fontSize, Math.max(20, fw - 10)).slice(0, maxLines);
+      let ty = fy + fh - 13;
+      for (const line of lines) {
+        if (line) {
+          page.drawText(line, {
+            x: fx + 5,
+            y: ty,
+            size: fontSize,
+            font: fontRegular,
+            color: rgb(0.1, 0.12, 0.16),
+          });
+        }
+        ty -= lineHeight;
+      }
     } else {
       const text = pdfSafeText(sub.value.trim()).slice(0, 200);
       const fontSize = Math.max(8.5, Math.min(12, fh * 0.48));

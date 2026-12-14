@@ -30,6 +30,7 @@ import type {
   SignerStatus,
 } from '../shared/types';
 import { generateStarterNdaPdf, sealPdfWithFieldsAndCertificate, type SealSignerSummary } from './pdf';
+import { DEFAULT_POA_DESCRIPTION, DEFAULT_POA_TITLE, generateStarterPoaPdf } from './poa';
 import { deletePdfFile, getPdfFile, putPdfFile, storageKindOf } from './storage';
 import { logActivity } from '../../activity/logger';
 import {
@@ -246,7 +247,7 @@ export async function createTemplate(
     mailboxId?: number | null;
     title: string;
     description?: string;
-    mode: 'upload' | 'starter_nda';
+    mode: 'upload' | 'starter_nda' | 'starter_poa';
     pdfBase64?: string;
     fields?: SignatureField[];
     governingLaw?: string;
@@ -270,6 +271,19 @@ export async function createTemplate(
     const { bytes } = decodeBase64File(input.pdfBase64);
     if (!isPdfBytes(bytes)) throw badRequest('Uploaded file must be a valid PDF (%PDF- header missing).');
     pdfBytes = bytes;
+  } else if (input.mode === 'starter_poa') {
+    const brand = await resolveDomainBrandForMailbox(env.DB, mailbox.id);
+    const starter = await generateStarterPoaPdf({
+      title,
+      senderName: mailbox.displayName,
+      senderEmail: mailbox.address,
+      governingLaw: input.governingLaw,
+      brandName: brand.hasCustomBrand ? brand.companyName : null,
+      brandLogoBytes: brand.logoBytes,
+      brandLogoMime: brand.logoMime,
+    });
+    pdfBytes = starter.bytes;
+    if (!initialFields.length) initialFields = starter.defaultFields;
   } else {
     const brand = await resolveDomainBrandForMailbox(env.DB, mailbox.id);
     const starter = await generateStarterNdaPdf({
@@ -335,6 +349,42 @@ export async function createTemplate(
   const created = list.find((t) => t.id === id);
   if (!created) throw notFound('Template not found.');
   return created;
+}
+
+// Idempotently provisions a built-in starter template (Power of Attorney or Mutual NDA) for the
+// selected business mailbox without duplicating existing copies owned by the user.
+export async function useStarterTemplate(
+  env: Env,
+  user: SessionUser,
+  input: {
+    kind: 'starter_nda' | 'starter_poa';
+    mailboxId?: number | null;
+    governingLaw?: string;
+  },
+): Promise<{ template: SignatureTemplate; created: boolean }> {
+  const mailbox = await resolveSendableMailbox(env.DB, user, input.mailboxId);
+  const canonicalTitle = input.kind === 'starter_poa' ? DEFAULT_POA_TITLE : 'Mutual Non-Disclosure Agreement';
+  const canonicalDescription =
+    input.kind === 'starter_poa'
+      ? DEFAULT_POA_DESCRIPTION
+      : 'Standard Mutual Non-Disclosure Agreement with pre-mapped Party A & Party B signature fields.';
+
+  const existingTemplates = await listTemplates(env, user);
+  const match = existingTemplates.find(
+    (t) => t.mailboxId === mailbox.id && t.title.trim().toLowerCase() === canonicalTitle.toLowerCase(),
+  );
+  if (match) {
+    return { template: match, created: false };
+  }
+
+  const template = await createTemplate(env, user, {
+    mailboxId: mailbox.id,
+    title: canonicalTitle,
+    description: canonicalDescription,
+    mode: input.kind,
+    governingLaw: input.governingLaw,
+  });
+  return { template, created: true };
 }
 
 export async function updateTemplate(
@@ -1624,11 +1674,12 @@ export async function createSignatureRequestForAi(
       : templates[0];
 
   if (!targetTemplate) {
+    const wantsPoa = /\b(poa|power\s+of\s+attorney)\b/i.test(input.templateTitle ?? '');
     targetTemplate = await createTemplate(env, user, {
       mailboxId: input.mailboxId,
-      title: input.templateTitle?.trim() || 'Mutual Non-Disclosure Agreement',
-      description: 'Auto-created starter Mutual NDA template.',
-      mode: 'starter_nda',
+      title: input.templateTitle?.trim() || (wantsPoa ? DEFAULT_POA_TITLE : 'Mutual Non-Disclosure Agreement'),
+      description: wantsPoa ? DEFAULT_POA_DESCRIPTION : 'Auto-created starter Mutual NDA template.',
+      mode: wantsPoa ? 'starter_poa' : 'starter_nda',
     });
   }
 

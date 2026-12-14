@@ -68,7 +68,7 @@ function latestEmailFailure(r: SignatureRequest): string | null {
 
 export default function ContractsEsignPage() {
   const [tab, setTab] = useState<'requests' | 'templates'>('requests');
-  const [creatingTemplate, setCreatingTemplate] = useState<'upload' | 'starter_nda' | null>(null);
+  const [creatingTemplate, setCreatingTemplate] = useState<'upload' | 'starter_nda' | 'starter_poa' | null>(null);
   const [editingTemplate, setEditingTemplate] = useState<SignatureTemplate | null>(null);
   const [packetTemplate, setPacketTemplate] = useState<SignatureTemplate | null>(null);
   const [deletingTemplate, setDeletingTemplate] = useState<SignatureTemplate | null>(null);
@@ -76,6 +76,8 @@ export default function ContractsEsignPage() {
   const [sendingForTemplate, setSendingForTemplate] = useState<SignatureTemplate | 'pick' | null>(null);
   const [inspectingRequest, setInspectingRequest] = useState<SignatureRequest | null>(null);
   const [resendingId, setResendingId] = useState<number | null>(null);
+  const [starterMailboxId, setStarterMailboxId] = useState<number | null>(null);
+  const [launchingStarter, setLaunchingStarter] = useState<string | null>(null);
   const [deliveryWarning, setDeliveryWarning] = useState<{
     requestId: number;
     recipientEmail: string;
@@ -106,9 +108,43 @@ export default function ContractsEsignPage() {
   const bookingTypes = bookingTypesQ.data?.eventTypes ?? [];
   const r2Bound = templatesQ.data?.r2Bound ?? requestsQ.data?.r2Bound ?? false;
   const sendableMailboxes = (mailboxesQ.data ?? []).filter((m) => m.canSend);
+  const activeStarterMailboxId =
+    starterMailboxId && sendableMailboxes.some((m) => m.id === starterMailboxId)
+      ? starterMailboxId
+      : (sendableMailboxes[0]?.id ?? null);
 
   const refresh = () => invalidate(['esign', 'templates'], ['esign', 'requests']);
   const absoluteUrl = (u: string) => (u.startsWith('http') ? u : `${window.location.origin}${u}`);
+
+  const handleUseStarter = async (kind: 'starter_poa' | 'starter_nda', action: 'send' | 'edit') => {
+    if (!activeStarterMailboxId) return;
+    const key = `${kind}:${action}`;
+    setLaunchingStarter(key);
+    try {
+      const res = await post<{ template: SignatureTemplate; created: boolean }>('/esign/templates/starter', {
+        kind,
+        mailboxId: activeStarterMailboxId,
+      });
+      if (res.created) {
+        queryClient.setQueryData<{ templates: SignatureTemplate[]; r2Bound: boolean }>(['esign', 'templates'], (old) =>
+          old ? { ...old, templates: [res.template, ...old.templates.filter((t) => t.id !== res.template.id)] } : old,
+        );
+      }
+      refresh();
+      if (action === 'send') {
+        setSendingForTemplate(res.template);
+      } else {
+        setEditingTemplate(res.template);
+      }
+      if (res.created) {
+        toast.success(`${res.template.title} added to your templates`);
+      }
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setLaunchingStarter(null);
+    }
+  };
 
   const handleResendEmail = async (req: SignatureRequest) => {
     setResendingId(req.id);
@@ -149,6 +185,9 @@ export default function ContractsEsignPage() {
               </Button>
               <Button size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_nda')} disabled={!sendableMailboxes.length}>
                 Starter NDA
+              </Button>
+              <Button size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_poa')} disabled={!sendableMailboxes.length}>
+                Power of Attorney (POA)
               </Button>
               <Button
                 variant="primary"
@@ -219,8 +258,11 @@ export default function ContractsEsignPage() {
                       </Button>
                     ) : (
                       <>
-                        <Button variant="primary" size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_nda')} disabled={!sendableMailboxes.length}>
-                          Create Starter NDA Template
+                        <Button variant="primary" size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_poa')} disabled={!sendableMailboxes.length}>
+                          Create Power of Attorney (POA)
+                        </Button>
+                        <Button size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_nda')} disabled={!sendableMailboxes.length}>
+                          Create Starter NDA
                         </Button>
                         <Button size="sm" icon={<Upload className="h-4 w-4" />} onClick={() => setCreatingTemplate('upload')} disabled={!sendableMailboxes.length}>
                           Upload PDF
@@ -361,72 +403,198 @@ export default function ContractsEsignPage() {
           )
         ) : templatesQ.isLoading ? (
           <PageSpinner />
-        ) : templates.length === 0 ? (
-          <Card>
-            <EmptyState
-              icon={<Upload />}
-              title="No PDF templates yet"
-              action={
-                <div className="flex flex-wrap justify-center gap-2">
-                  <Button variant="primary" size="sm" icon={<Upload className="h-4 w-4" />} onClick={() => setCreatingTemplate('upload')} disabled={!sendableMailboxes.length}>
-                    Upload PDF Template
-                  </Button>
-                  <Button size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_nda')} disabled={!sendableMailboxes.length}>
-                    Create Starter Mutual NDA
-                  </Button>
-                </div>
-              }
-            >
-              Upload any contract PDF, place Party A &amp; Party B fields visually, and optionally attach a Post-Signing Packet + Chain-to-Booking link.
-            </EmptyState>
-          </Card>
         ) : (
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            {templates.map((tpl) => {
-              const partyACount = tpl.fields.filter((f) => f.role === 'sender').length;
-              const partyBCount = tpl.fields.filter((f) => (f.role ?? 'recipient') === 'recipient').length;
-              return (
-                <Card key={tpl.id} className="flex flex-col gap-3 p-5">
+          <div className="space-y-5">
+            {/* Built-in Starter Templates Gallery — idempotently provisions per mailbox with zero duplicates */}
+            <Card className="space-y-3.5 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold">Built-In Starter Templates</h2>
+                  <p className="text-xs text-muted">
+                    Ready-to-send PDFs with pre-mapped signature, initial, date, and fillable text fields. Select any business mailbox to use or customize.
+                  </p>
+                </div>
+                {sendableMailboxes.length > 1 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs text-muted">Mailbox:</span>
+                    <Select
+                      value={activeStarterMailboxId ?? ''}
+                      onChange={(e) => setStarterMailboxId(Number(e.target.value))}
+                      className="h-8 w-56 text-xs"
+                    >
+                      {sendableMailboxes.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.address}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                )}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface-2/40 p-4">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h3 className="truncate text-sm font-semibold">{tpl.title}</h3>
-                      <div className="mt-0.5 text-xs text-muted">Mailbox: {tpl.mailboxAddress}</div>
+                    <div>
+                      <div className="text-sm font-semibold">Power of Attorney (POA)</div>
+                      <div className="mt-0.5 text-xs text-muted">
+                        2-page Limited Business POA covering Principal &amp; Agent ID, Scope of Authority, Effective Date, Governing State, Principal/Agent Signatures, and optional Witness/Notary block.
+                      </div>
                     </div>
-                    <Badge tone="neutral">{tpl.storageKind === 'r2' ? 'R2' : tpl.storageKind === 'r2_s3' ? 'R2 S3' : 'D1'}</Badge>
+                    <Badge tone="primary">2 pages</Badge>
                   </div>
-                  {tpl.description && <p className="line-clamp-2 text-xs text-muted">{tpl.description}</p>}
                   <div className="flex flex-wrap gap-1.5 text-xs">
-                    <Badge tone="primary">Party B: {partyBCount} fields</Badge>
-                    {partyACount > 0 && <Badge tone="warning">Party A: {partyACount} fields</Badge>}
-                    {tpl.hasPostSignAttachment && (
-                      <Badge tone="success">
-                        <Paperclip />
-                        {tpl.postSignAttachmentName} ({tpl.postSignDeliveryMode === 'merge_into_pdf' ? 'merge PDF' : 'separate'})
-                      </Badge>
-                    )}
-                    {tpl.postSignBookingUrl && (
-                      <Badge tone="neutral">
-                        <Link2 />
-                        Chain to Booking
-                      </Badge>
-                    )}
+                    <Badge tone="neutral">11 Principal fields</Badge>
+                    <Badge tone="warning">4 Agent/Witness fields</Badge>
                   </div>
-                  <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
-                    <Button size="xs" icon={<MousePointerClick className="h-3.5 w-3.5" />} onClick={() => setEditingTemplate(tpl)}>
-                      Place Fields
+                  <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={<Send className="h-3.5 w-3.5" />}
+                      loading={launchingStarter === 'starter_poa:send'}
+                      disabled={!activeStarterMailboxId || Boolean(launchingStarter)}
+                      onClick={() => void handleUseStarter('starter_poa', 'send')}
+                    >
+                      Use &amp; Send
                     </Button>
-                    <Button size="xs" icon={<Paperclip className="h-3.5 w-3.5" />} onClick={() => setPacketTemplate(tpl)}>
-                      Post-Sign Packet
+                    <Button
+                      size="xs"
+                      icon={<MousePointerClick className="h-3.5 w-3.5" />}
+                      loading={launchingStarter === 'starter_poa:edit'}
+                      disabled={!activeStarterMailboxId || Boolean(launchingStarter)}
+                      onClick={() => void handleUseStarter('starter_poa', 'edit')}
+                    >
+                      Customize Fields
                     </Button>
-                    <Button size="xs" variant="primary" icon={<Send className="h-3.5 w-3.5" />} onClick={() => setSendingForTemplate(tpl)}>
-                      Send
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={!sendableMailboxes.length}
+                      onClick={() => setCreatingTemplate('starter_poa')}
+                    >
+                      New Copy…
                     </Button>
-                    <div className="flex-1" />
-                    <Button size="xs" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5 text-danger" />} onClick={() => setDeletingTemplate(tpl)} aria-label="Delete template" />
                   </div>
-                </Card>
-              );
-            })}
+                </div>
+
+                <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface-2/40 p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold">Mutual Non-Disclosure Agreement (NDA)</div>
+                      <div className="mt-0.5 text-xs text-muted">
+                        1-page Mutual NDA with confidentiality terms, governing law, and pre-mapped Party A &amp; Party B signature, initials, and date fields.
+                      </div>
+                    </div>
+                    <Badge tone="neutral">1 page</Badge>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 text-xs">
+                    <Badge tone="neutral">4 Recipient fields</Badge>
+                    <Badge tone="warning">3 Countersigner fields</Badge>
+                  </div>
+                  <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      icon={<Send className="h-3.5 w-3.5" />}
+                      loading={launchingStarter === 'starter_nda:send'}
+                      disabled={!activeStarterMailboxId || Boolean(launchingStarter)}
+                      onClick={() => void handleUseStarter('starter_nda', 'send')}
+                    >
+                      Use &amp; Send
+                    </Button>
+                    <Button
+                      size="xs"
+                      icon={<MousePointerClick className="h-3.5 w-3.5" />}
+                      loading={launchingStarter === 'starter_nda:edit'}
+                      disabled={!activeStarterMailboxId || Boolean(launchingStarter)}
+                      onClick={() => void handleUseStarter('starter_nda', 'edit')}
+                    >
+                      Customize Fields
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={!sendableMailboxes.length}
+                      onClick={() => setCreatingTemplate('starter_nda')}
+                    >
+                      New Copy…
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </Card>
+
+            {templates.length === 0 ? (
+              <Card>
+                <EmptyState
+                  icon={<Upload />}
+                  title="No saved PDF templates yet"
+                  action={
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <Button variant="primary" size="sm" icon={<Upload className="h-4 w-4" />} onClick={() => setCreatingTemplate('upload')} disabled={!sendableMailboxes.length}>
+                        Upload PDF Template
+                      </Button>
+                      <Button size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_poa')} disabled={!sendableMailboxes.length}>
+                        Create Power of Attorney (POA)
+                      </Button>
+                      <Button size="sm" icon={<FilePlus2 className="h-4 w-4" />} onClick={() => setCreatingTemplate('starter_nda')} disabled={!sendableMailboxes.length}>
+                        Create Starter Mutual NDA
+                      </Button>
+                    </div>
+                  }
+                >
+                  Use a Built-In Starter Template above or upload any contract PDF to place Party A &amp; Party B fields visually.
+                </EmptyState>
+              </Card>
+            ) : (
+              <div className="grid gap-3.5 sm:grid-cols-2">
+                {templates.map((tpl) => {
+                  const partyACount = tpl.fields.filter((f) => f.role === 'sender').length;
+                  const partyBCount = tpl.fields.filter((f) => (f.role ?? 'recipient') === 'recipient').length;
+                  return (
+                    <Card key={tpl.id} className="flex flex-col gap-3 p-5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="truncate text-sm font-semibold">{tpl.title}</h3>
+                          <div className="mt-0.5 text-xs text-muted">Mailbox: {tpl.mailboxAddress}</div>
+                        </div>
+                        <Badge tone="neutral">{tpl.storageKind === 'r2' ? 'R2' : tpl.storageKind === 'r2_s3' ? 'R2 S3' : 'D1'}</Badge>
+                      </div>
+                      {tpl.description && <p className="line-clamp-2 text-xs text-muted">{tpl.description}</p>}
+                      <div className="flex flex-wrap gap-1.5 text-xs">
+                        <Badge tone="primary">Party B: {partyBCount} fields</Badge>
+                        {partyACount > 0 && <Badge tone="warning">Party A: {partyACount} fields</Badge>}
+                        {tpl.hasPostSignAttachment && (
+                          <Badge tone="success">
+                            <Paperclip />
+                            {tpl.postSignAttachmentName} ({tpl.postSignDeliveryMode === 'merge_into_pdf' ? 'merge PDF' : 'separate'})
+                          </Badge>
+                        )}
+                        {tpl.postSignBookingUrl && (
+                          <Badge tone="neutral">
+                            <Link2 />
+                            Chain to Booking
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border pt-3">
+                        <Button size="xs" icon={<MousePointerClick className="h-3.5 w-3.5" />} onClick={() => setEditingTemplate(tpl)}>
+                          Place Fields
+                        </Button>
+                        <Button size="xs" icon={<Paperclip className="h-3.5 w-3.5" />} onClick={() => setPacketTemplate(tpl)}>
+                          Post-Sign Packet
+                        </Button>
+                        <Button size="xs" variant="primary" icon={<Send className="h-3.5 w-3.5" />} onClick={() => setSendingForTemplate(tpl)}>
+                          Send
+                        </Button>
+                        <div className="flex-1" />
+                        <Button size="xs" variant="ghost" icon={<Trash2 className="h-3.5 w-3.5 text-danger" />} onClick={() => setDeletingTemplate(tpl)} aria-label="Delete template" />
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -578,15 +746,25 @@ function CreateTemplateDialog({
   onClose,
   onCreated,
 }: {
-  mode: 'upload' | 'starter_nda';
+  mode: 'upload' | 'starter_nda' | 'starter_poa';
   mailboxes: Mailbox[];
   bookingTypes: BookingEventType[];
   onClose: () => void;
   onCreated: (tpl: SignatureTemplate) => void;
 }) {
   const [mailboxId, setMailboxId] = useState<number>(mailboxes[0]?.id ?? 0);
-  const [title, setTitle] = useState(mode === 'starter_nda' ? 'Mutual Non-Disclosure Agreement' : '');
-  const [description, setDescription] = useState('');
+  const [title, setTitle] = useState(
+    mode === 'starter_poa'
+      ? 'Power of Attorney (POA)'
+      : mode === 'starter_nda'
+        ? 'Mutual Non-Disclosure Agreement'
+        : '',
+  );
+  const [description, setDescription] = useState(
+    mode === 'starter_poa'
+      ? 'Limited Business Power of Attorney authorizing an Agent / Attorney-in-Fact for specified transactions, filings, or vendor/banking authorizations.'
+      : '',
+  );
   const [governingLaw, setGoverningLaw] = useState('State of Delaware, USA');
   const [pdfBase64, setPdfBase64] = useState('');
   const [fileName, setFileName] = useState('');
@@ -641,7 +819,7 @@ function CreateTemplateDialog({
         description,
         mode,
         pdfBase64: mode === 'upload' ? pdfBase64 : undefined,
-        governingLaw: mode === 'starter_nda' ? governingLaw : undefined,
+        governingLaw: mode !== 'upload' ? governingLaw : undefined,
         postSignAttachmentBase64: postBase64 || undefined,
         postSignAttachmentName: postName || undefined,
         postSignAttachmentContentType: postMime || undefined,
@@ -661,7 +839,13 @@ function CreateTemplateDialog({
       open
       size="lg"
       onClose={onClose}
-      title={mode === 'upload' ? 'Upload PDF Contract Template' : 'Create Starter Mutual NDA Template'}
+      title={
+        mode === 'upload'
+          ? 'Upload PDF Contract Template'
+          : mode === 'starter_poa'
+            ? 'Create Power of Attorney (POA) Template'
+            : 'Create Starter Mutual NDA Template'
+      }
       footer={
         <>
           <Button onClick={onClose}>Cancel</Button>
@@ -684,10 +868,24 @@ function CreateTemplateDialog({
             </Select>
           </Field>
           <Field label="Template title">
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Mutual NDA / Service Agreement" required />
+            <Input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={mode === 'starter_poa' ? 'Power of Attorney (POA)' : 'Mutual NDA / Service Agreement'}
+              required
+            />
           </Field>
           <Field label="Description (optional)" className="sm:col-span-2">
-            <Textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Standard mutual confidentiality agreement for new clients." />
+            <Textarea
+              rows={2}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder={
+                mode === 'starter_poa'
+                  ? 'Limited Business Power of Attorney for vendor/banking authorizations or administrative filings.'
+                  : 'Standard mutual confidentiality agreement for new clients.'
+              }
+            />
           </Field>
           {mode === 'upload' ? (
             <Field label="Contract PDF file" className="sm:col-span-2" hint="Stored in R2 DOCS_BUCKET (or safely in D1 up to 1.5 MB if R2 is not bound).">
@@ -701,7 +899,11 @@ function CreateTemplateDialog({
               {fileName && <div className="mt-1 text-xs text-muted">Selected: {fileName}</div>}
             </Field>
           ) : (
-            <Field label="Governing law" className="sm:col-span-2">
+            <Field
+              label={mode === 'starter_poa' ? 'Default governing law reference' : 'Governing law'}
+              hint={mode === 'starter_poa' ? 'Signers can also enter a specific Governing State directly on the POA form.' : undefined}
+              className="sm:col-span-2"
+            >
               <Input value={governingLaw} onChange={(e) => setGoverningLaw(e.target.value)} />
             </Field>
           )}
