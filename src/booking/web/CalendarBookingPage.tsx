@@ -156,7 +156,7 @@ export default function CalendarBookingPage() {
           description="Set your weekly working hours, publish clean bookings.<domain> links with automatic .ics invites, and manage bookings."
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              {eventTypes.length > 0 && (
+              {mailboxes.some((m) => m.canSend) && (
                 <Button size="sm" icon={<Send className="h-4 w-4" />} onClick={() => setSendInviteFor('pick')}>
                   Send Booking / Invite
                 </Button>
@@ -456,10 +456,11 @@ export default function CalendarBookingPage() {
           />
         )}
 
-        {sendInviteFor !== null && eventTypes.length > 0 && (
+        {sendInviteFor !== null && (
           <SendBookingInviteDialog
             eventTypes={eventTypes}
-            initialEventTypeId={sendInviteFor === 'pick' ? eventTypes[0]?.id : sendInviteFor.id}
+            mailboxes={mailboxes}
+            initialEventTypeId={sendInviteFor === 'pick' ? undefined : sendInviteFor.id}
             defaultTimezone={availQ.data?.timezone}
             onClose={() => setSendInviteFor(null)}
             onDone={(summary) => {

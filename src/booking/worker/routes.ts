@@ -29,6 +29,7 @@ import {
   lookupCrmContactNameForUser,
   removeEventTypeAttachment,
   saveUserAvailability,
+  sendDirectCalendarInvite,
   sendHostBookingInvite,
   updateEventType,
 } from './service';
@@ -186,6 +187,40 @@ bookingRoutes.post('/booking/send-invite', async (c) => {
     originUrl: new URL(c.req.url).origin,
   });
   return c.json(res, input.mode === 'book_now' ? 201 : 200);
+});
+
+const directInviteSchema = z.object({
+  mailboxId: z.number().int().positive().nullable().optional(),
+  eventTypeId: z.number().int().positive().nullable().optional(),
+  title: z.string().trim().min(1).max(160),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  startIso: z.string().min(10).max(64).optional(),
+  timezone: z.string().trim().max(80).optional(),
+  durationMinutes: z.number().int().min(5).max(480),
+  location: z.string().max(500).optional(),
+  recipients: z.array(recipientEntrySchema).min(1).max(20),
+  notes: z.string().max(2000).optional(),
+  senderMode: z.enum(['user', 'company']).optional(),
+  companySenderPrefix: z.string().trim().max(64).optional(),
+});
+
+bookingRoutes.post('/bookings/direct-invite', async (c) => {
+  const input = await parseBody(c, directInviteSchema);
+  const res = await sendDirectCalendarInvite(c.env, currentUser(c), {
+    ...input,
+    originUrl: new URL(c.req.url).origin,
+  });
+  return c.json(res, 201);
+});
+
+bookingRoutes.post('/booking/direct-invite', async (c) => {
+  const input = await parseBody(c, directInviteSchema);
+  const res = await sendDirectCalendarInvite(c.env, currentUser(c), {
+    ...input,
+    originUrl: new URL(c.req.url).origin,
+  });
+  return c.json(res, 201);
 });
 
 bookingRoutes.post('/booking/bookings/:id/cancel', async (c) => {

@@ -84,10 +84,16 @@ interface AvailabilityRow {
   is_enabled: number;
 }
 
+const DIRECT_INVITE_SENTINEL_SLUG = '__direct-invites__';
+
 interface BookingRow {
   id: number;
-  event_type_id: number;
+  event_type_id: number | null;
   user_id: number;
+  mailbox_id?: number | null;
+  custom_title?: string | null;
+  custom_location?: string | null;
+  custom_duration_minutes?: number | null;
   guest_name: string;
   guest_email: string;
   guest_notes: string;
@@ -546,9 +552,10 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
        JOIN mailboxes m ON m.id = et.mailbox_id
        JOIN domains d ON d.id = m.domain_id
        JOIN users u ON u.id = et.user_id
-      WHERE et.user_id = ?
+      WHERE et.user_id = ? AND et.slug != ?
       ORDER BY et.created_at DESC`,
     user.id,
+    DIRECT_INVITE_SENTINEL_SLUG,
   );
   if (!rows.length) return [];
 
@@ -991,9 +998,46 @@ export async function getPublicSlots(
 
 // ── Booking Creation, .ics Email Delivery & Cancellation ─────────────────────────────────────
 
+// On fresh databases bookings.event_type_id is nullable, so direct ad-hoc invites store NULL.
+// On existing live D1 databases created before migration 0026 where event_type_id still has NOT NULL,
+// fall back safely to an inactive internal sentinel row without risking a destructive table rebuild.
+async function resolveDirectInviteEventTypeId(db: D1Database, userId: number, mailboxId: number): Promise<number | null> {
+  const info = await db.prepare('PRAGMA table_info(bookings)').all<{ name: string; notnull: number }>();
+  const col = info.results?.find((c) => c.name === 'event_type_id');
+  if (!col || col.notnull === 0) return null;
+
+  const existing = await first<{ id: number }>(
+    db,
+    'SELECT id FROM booking_event_types WHERE user_id = ? AND slug = ?',
+    userId,
+    DIRECT_INVITE_SENTINEL_SLUG,
+  );
+  if (existing) return existing.id;
+
+  const sentinelId = newId();
+  await run(
+    db,
+    `INSERT OR IGNORE INTO booking_event_types
+      (id, user_id, mailbox_id, slug, title, description, duration_minutes, location_type, location_value, is_active, created_at)
+     VALUES (?, ?, ?, ?, 'Direct Calendar Invite', '', 30, 'custom_link', '', 0, ?)`,
+    sentinelId,
+    userId,
+    mailboxId,
+    DIRECT_INVITE_SENTINEL_SLUG,
+    Date.now(),
+  );
+  const resolved = await first<{ id: number }>(
+    db,
+    'SELECT id FROM booking_event_types WHERE user_id = ? AND slug = ?',
+    userId,
+    DIRECT_INVITE_SENTINEL_SLUG,
+  );
+  return resolved?.id ?? sentinelId;
+}
+
 async function createConfirmedBookingInternal(
   env: Env,
-  ev: ResolvedPublicEvent,
+  ev: Omit<ResolvedPublicEvent, 'id'> & { id: number | null },
   input: {
     startTimeUtc: number;
     endTimeUtc: number;
@@ -1006,6 +1050,10 @@ async function createConfirmedBookingInternal(
     senderModeOverride?: BookingSenderMode;
     companySenderPrefixOverride?: string;
     originUrl?: string;
+    isDirectInvite?: boolean;
+    customTitle?: string | null;
+    customLocation?: string | null;
+    customDurationMinutes?: number | null;
   },
 ): Promise<{
   booking: BookingConfirmation;
@@ -1023,7 +1071,7 @@ async function createConfirmedBookingInternal(
   if (!isValidAddress(guestEmail)) throw badRequest('Please enter a valid email address.');
 
   const hostNorm = normalizeAddress(ev.mailbox_address);
-  const additionalGuestEntries = parseNamedRecipientsStrict(input.additionalGuests ?? [], 10).filter(
+  const additionalGuestEntries = parseNamedRecipientsStrict(input.additionalGuests ?? [], 20).filter(
     (g) => g.email !== guestEmail && g.email !== hostNorm,
   );
   const additionalGuests = additionalGuestEntries.map((g) => g.email);
@@ -1045,15 +1093,23 @@ async function createConfirmedBookingInternal(
   const guestNotes = (input.guestNotes ?? '').trim().slice(0, 2000);
   const guestTz = input.guestTimezone && isValidTimezone(input.guestTimezone) ? input.guestTimezone : hostTz;
   const now = Date.now();
+  const storedEventTypeId = ev.id !== null ? ev.id : await resolveDirectInviteEventTypeId(db, ev.user_id, ev.mailbox_id);
+  const storedTitle = input.customTitle !== undefined ? input.customTitle : null;
+  const storedLocation = input.customLocation !== undefined ? input.customLocation : null;
+  const storedDuration = input.customDurationMinutes !== undefined ? input.customDurationMinutes : null;
 
   await run(
     db,
     `INSERT INTO bookings
-      (id, event_type_id, user_id, guest_name, guest_email, guest_notes, guest_timezone, additional_guests, sender_mode, company_sender_prefix, start_time_utc, end_time_utc, status, cancel_token, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`,
+      (id, event_type_id, user_id, mailbox_id, custom_title, custom_location, custom_duration_minutes, guest_name, guest_email, guest_notes, guest_timezone, additional_guests, sender_mode, company_sender_prefix, start_time_utc, end_time_utc, status, cancel_token, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`,
     id,
-    ev.id,
+    storedEventTypeId,
     ev.user_id,
+    ev.mailbox_id,
+    storedTitle,
+    storedLocation,
+    storedDuration,
     guestName,
     guestEmail,
     guestNotes,
@@ -1150,7 +1206,7 @@ async function createConfirmedBookingInternal(
     sequence: 0,
     startTimeUtc: input.startTimeUtc,
     endTimeUtc: input.endTimeUtc,
-    summary: `${ev.title} (${ev.host_name} & ${guestName})`,
+    summary: input.isDirectInvite ? ev.title : `${ev.title} (${ev.host_name} & ${guestName})`,
     description: [
       `Event: ${ev.title}`,
       eventDescriptionPlain ? `\n${eventDescriptionPlain}\n` : '',
@@ -1194,10 +1250,16 @@ async function createConfirmedBookingInternal(
 
   const renderGuestBody = (recipientGreetingName: string) => {
     const greeting = formatPersonalGreeting(recipientGreetingName);
+    const introPlain = input.isDirectInvite
+      ? `${hostBodyName} invited you to "${ev.title}".`
+      : `Your booking for "${ev.title}" with ${hostBodyName} is confirmed.`;
+    const introHtml = input.isDirectInvite
+      ? `<strong>${escapeHtml(hostBodyName)}</strong> invited you to <strong>${escapeHtml(ev.title)}</strong>.`
+      : `Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(hostBodyName)} is confirmed.`;
     const text = [
       greeting,
       '',
-      `Your booking for "${ev.title}" with ${hostBodyName} is confirmed.`,
+      introPlain,
       eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
       '',
       `When: ${friendlyGuest}`,
@@ -1217,7 +1279,7 @@ async function createConfirmedBookingInternal(
     const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
     ${brandHeaderHtml}
     <p>${escapeHtml(greeting)}</p>
-    <p>Your booking for <strong>${escapeHtml(ev.title)}</strong> with ${escapeHtml(hostBodyName)} is confirmed.</p>
+    <p>${introHtml}</p>
     ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
     ${signatureCalloutHtml}
     <p><strong>When:</strong> ${escapeHtml(friendlyGuest)}<br/><strong>Where:</strong> ${escapeHtml(locationDisplay)}${additionalGuests.length ? `<br/><strong>Guests:</strong> ${escapeHtml([guestEmail, ...additionalGuests].join(', '))}` : ''}${guestNotes ? `<br/><strong>Notes:</strong> ${escapeHtml(guestNotes)}` : ''}</p>
@@ -1233,7 +1295,7 @@ async function createConfirmedBookingInternal(
   };
 
   const hostText = [
-    `New booking confirmed: ${ev.title}`,
+    input.isDirectInvite ? `Calendar invite sent: ${ev.title}` : `New booking confirmed: ${ev.title}`,
     '',
     `Guest: ${guestName} <${guestEmail}>`,
     additionalGuests.length ? `Additional guests: ${additionalGuests.join(', ')}` : '',
@@ -1254,6 +1316,13 @@ async function createConfirmedBookingInternal(
     ...resolvedAdditionalGuests.map((g) => ({ name: g.name, address: g.email, greetingName: g.name })),
   ];
 
+  const guestSubject = input.isDirectInvite
+    ? `Invitation: ${ev.title} (${friendlyGuest})`
+    : `Confirmed: ${ev.title} (${friendlyGuest})`;
+  const hostSubject = input.isDirectInvite
+    ? `Calendar Invite Sent: ${ev.title} with ${guestName}`
+    : `New Booking: ${ev.title} with ${guestName}`;
+
   const [guestSendResults] = await Promise.all([
     Promise.all(
       guestTargets.map(async (target) => {
@@ -1263,7 +1332,7 @@ async function createConfirmedBookingInternal(
           from: sender.from,
           replyTo: sender.replyTo,
           to: [{ name: target.name, address: target.address }],
-          subject: `Confirmed: ${ev.title} (${friendlyGuest})`,
+          subject: guestSubject,
           text: body.text,
           html: body.html,
           attachments: guestAttachments,
@@ -1276,7 +1345,7 @@ async function createConfirmedBookingInternal(
       from: sender.from,
       replyTo: sender.replyTo,
       to: [{ name: ev.host_name, address: ev.mailbox_address }],
-      subject: `New Booking: ${ev.title} with ${guestName}`,
+      subject: hostSubject,
       text: hostText,
       attachments: [icsAttachment],
     }),
@@ -1291,7 +1360,7 @@ async function createConfirmedBookingInternal(
     userId: ev.user_id,
     mailboxId: ev.mailbox_id,
     eventType: 'booking.created',
-    title: `New Booking: ${ev.title} with ${guestName}`,
+    title: input.isDirectInvite ? `Calendar Invite: ${ev.title} with ${guestName}` : `New Booking: ${ev.title} with ${guestName}`,
     description: `${friendlyHost} · ${guestEmail}${additionalGuests.length ? ` (+${additionalGuests.length} guest${additionalGuests.length === 1 ? '' : 's'})` : ''}`,
     actionUrl: '/calendar?tab=bookings',
   });
@@ -1398,14 +1467,22 @@ interface JoinedBookingRow extends BookingRow {
 async function loadBookingWithHostByToken(db: D1Database, cancelToken: string): Promise<JoinedBookingRow | null> {
   return first<JoinedBookingRow>(
     db,
-    `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.description AS et_description, et.duration_minutes AS et_duration,
-            et.location_type AS et_location_type, et.location_value AS et_location_value,
-            et.sender_mode AS et_sender_mode, et.company_sender_prefix AS et_company_sender_prefix,
-            et.mailbox_id AS mailbox_id, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+    `SELECT b.*,
+            COALESCE(NULLIF(b.custom_title, ''), et.title, 'Meeting') AS et_title,
+            COALESCE(et.slug, '') AS et_slug,
+            COALESCE(et.description, '') AS et_description,
+            COALESCE(b.custom_duration_minutes, et.duration_minutes, CAST(ROUND((b.end_time_utc - b.start_time_utc) / 60000.0) AS INTEGER)) AS et_duration,
+            COALESCE(et.location_type, 'custom_link') AS et_location_type,
+            COALESCE(NULLIF(b.custom_location, ''), et.location_value, '') AS et_location_value,
+            et.sender_mode AS et_sender_mode,
+            et.company_sender_prefix AS et_company_sender_prefix,
+            COALESCE(b.mailbox_id, et.mailbox_id) AS mailbox_id,
+            m.address AS mailbox_address,
+            m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
        FROM bookings b
-       JOIN booking_event_types et ON et.id = b.event_type_id
-       JOIN mailboxes m ON m.id = et.mailbox_id
+       LEFT JOIN booking_event_types et ON et.id = b.event_type_id
+       JOIN mailboxes m ON m.id = COALESCE(b.mailbox_id, et.mailbox_id)
        JOIN users u ON u.id = b.user_id
       WHERE b.cancel_token = ?`,
     cancelToken,
@@ -1591,14 +1668,22 @@ export async function cancelBookingByToken(env: Env, cancelToken: string, reason
 export async function cancelBookingByHost(env: Env, user: SessionUser, bookingId: number, reason?: string, originUrl?: string): Promise<void> {
   const row = await first<JoinedBookingRow>(
     env.DB,
-    `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.description AS et_description, et.duration_minutes AS et_duration,
-            et.location_type AS et_location_type, et.location_value AS et_location_value,
-            et.sender_mode AS et_sender_mode, et.company_sender_prefix AS et_company_sender_prefix,
-            et.mailbox_id AS mailbox_id, m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+    `SELECT b.*,
+            COALESCE(NULLIF(b.custom_title, ''), et.title, 'Meeting') AS et_title,
+            COALESCE(et.slug, '') AS et_slug,
+            COALESCE(et.description, '') AS et_description,
+            COALESCE(b.custom_duration_minutes, et.duration_minutes, CAST(ROUND((b.end_time_utc - b.start_time_utc) / 60000.0) AS INTEGER)) AS et_duration,
+            COALESCE(et.location_type, 'custom_link') AS et_location_type,
+            COALESCE(NULLIF(b.custom_location, ''), et.location_value, '') AS et_location_value,
+            et.sender_mode AS et_sender_mode,
+            et.company_sender_prefix AS et_company_sender_prefix,
+            COALESCE(b.mailbox_id, et.mailbox_id) AS mailbox_id,
+            m.address AS mailbox_address,
+            m.brand_label AS mailbox_brand_label,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name
        FROM bookings b
-       JOIN booking_event_types et ON et.id = b.event_type_id
-       JOIN mailboxes m ON m.id = et.mailbox_id
+       LEFT JOIN booking_event_types et ON et.id = b.event_type_id
+       JOIN mailboxes m ON m.id = COALESCE(b.mailbox_id, et.mailbox_id)
        JOIN users u ON u.id = b.user_id
       WHERE b.id = ? AND b.user_id = ?`,
     bookingId,
@@ -1640,10 +1725,14 @@ export async function listHostBookings(
     }
   >(
     env.DB,
-    `SELECT b.*, et.title AS et_title, et.slug AS et_slug, et.duration_minutes AS et_duration,
-            et.location_type AS et_location_type, et.location_value AS et_location_value
+    `SELECT b.*,
+            COALESCE(NULLIF(b.custom_title, ''), et.title, 'Meeting') AS et_title,
+            COALESCE(et.slug, '') AS et_slug,
+            COALESCE(b.custom_duration_minutes, et.duration_minutes, CAST(ROUND((b.end_time_utc - b.start_time_utc) / 60000.0) AS INTEGER)) AS et_duration,
+            COALESCE(et.location_type, 'custom_link') AS et_location_type,
+            COALESCE(NULLIF(b.custom_location, ''), et.location_value, '') AS et_location_value
        FROM bookings b
-       JOIN booking_event_types et ON et.id = b.event_type_id
+       LEFT JOIN booking_event_types et ON et.id = b.event_type_id
       WHERE b.user_id = ? ${where}
       ORDER BY b.start_time_utc ${order}
       LIMIT ?`,
@@ -1861,6 +1950,179 @@ export async function sendHostBookingInvite(
   });
 
   return { mode: 'send_link', bookingUrl, sentCount, failedRecipients };
+}
+
+function inferDirectLocationType(rawLocation: string): BookingLocationType {
+  const trimmed = rawLocation.trim();
+  if (!trimmed) return 'custom_link';
+  if (/^https?:\/\//i.test(trimmed)) return 'custom_link';
+  if (/^[+\d().\s-]{7,}$/.test(trimmed)) return 'phone';
+  return 'in_person';
+}
+
+// ── Host Direct Calendar Invite (POST /api/bookings/direct-invite) ───────────────────────────
+// Skips the booking link: inserts a confirmed booking row (blocking public availability slots)
+// and immediately dispatches RFC 5545 METHOD:REQUEST .ics invites with personalized greetings
+// and the chosen Send as User / Send as Company identity.
+export async function sendDirectCalendarInvite(
+  env: Env,
+  user: SessionUser,
+  input: {
+    mailboxId?: number | null;
+    eventTypeId?: number | null;
+    title: string;
+    date?: string;
+    startTime?: string;
+    startIso?: string;
+    timezone?: string;
+    durationMinutes: number;
+    location?: string;
+    recipients: RecipientInput[];
+    notes?: string;
+    senderMode?: BookingSenderMode;
+    companySenderPrefix?: string;
+    originUrl?: string;
+  },
+): Promise<{
+  sentCount: number;
+  totalRecipients: number;
+  failedRecipients: Array<{ email: string; error: string }>;
+  booking: BookingConfirmation;
+}> {
+  const db = env.DB;
+  const title = input.title.trim().slice(0, 160);
+  if (!title) throw badRequest('Meeting title is required.');
+
+  const durationMinutes = Math.round(input.durationMinutes);
+  if (!Number.isFinite(durationMinutes) || durationMinutes < 5 || durationMinutes > 480) {
+    throw badRequest('Duration must be between 5 and 480 minutes.');
+  }
+
+  // Optional Event Type reference (used only as quick-fill context / mailbox fallback, strictly owned by user.id).
+  let linkedEvent: EventTypeRow | null = null;
+  if (input.eventTypeId) {
+    linkedEvent = await first<EventTypeRow>(
+      db,
+      'SELECT * FROM booking_event_types WHERE id = ? AND user_id = ?',
+      input.eventTypeId,
+      user.id,
+    );
+    if (!linkedEvent) throw notFound('Event type not found.');
+  }
+
+  // Resolve and strictly authorize sending mailbox for the authenticated user.
+  let targetMailboxId = input.mailboxId ?? linkedEvent?.mailbox_id ?? null;
+  if (!targetMailboxId) {
+    const accessible = await accessibleMailboxes(db, user);
+    targetMailboxId = accessible.find((m) => m.canSend)?.mailboxId ?? null;
+  }
+  if (!targetMailboxId) throw badRequest('You need a sendable mailbox before sending calendar invites.');
+  const perm = await assertMailbox(db, user, targetMailboxId);
+  if (!perm.canSend) throw badRequest('You do not have permission to send from this mailbox.');
+
+  const mailboxRow = await first<{
+    id: number;
+    address: string;
+    display_name: string | null;
+    brand_label: string | null;
+  }>(
+    db,
+    'SELECT id, address, display_name, brand_label FROM mailboxes WHERE id = ?',
+    targetMailboxId,
+  );
+  if (!mailboxRow) throw notFound('Mailbox not found.');
+
+  const parsedRecipients = parseNamedRecipientsStrict(input.recipients, 20);
+  if (!parsedRecipients.length) throw badRequest('Add at least one valid recipient email address.');
+
+  const avail = await loadUserAvailabilityInternal(db, user.id);
+  const effectiveTz = input.timezone && isValidTimezone(input.timezone) ? input.timezone : avail.timezone;
+
+  let startTimeUtc: number;
+  if (input.date && input.startTime) {
+    const minutes = parseHhMm(input.startTime);
+    startTimeUtc = zonedMinutesToUtc(input.date.trim(), minutes, effectiveTz);
+  } else if (input.startIso) {
+    startTimeUtc = Date.parse(input.startIso);
+  } else {
+    throw badRequest('Please choose a date and start time.');
+  }
+  if (!Number.isFinite(startTimeUtc)) throw badRequest('Invalid date or start time.');
+  const endTimeUtc = startTimeUtc + durationMinutes * 60_000;
+
+  const crmNames = await lookupCrmFullNames(
+    db,
+    user.id,
+    parsedRecipients.map((r) => r.email),
+  );
+  const recipients = parsedRecipients.map((r) => ({
+    email: r.email,
+    explicitName: r.name,
+    resolvedName: r.name || crmNames.get(r.email) || '',
+  }));
+
+  const primary = recipients[0];
+  const primaryRecordName =
+    primary.resolvedName || primary.email.split('@')[0]?.replace(/[._-]+/g, ' ') || primary.email;
+  const extraGuests = recipients.slice(1).map((r) => ({
+    email: r.email,
+    name: r.explicitName || undefined,
+  }));
+
+  const locationValue = (input.location ?? '').trim().slice(0, 500);
+  const locationType = inferDirectLocationType(locationValue);
+  const hostDisplayName = (mailboxRow.display_name ?? '').trim() || user.name || mailboxRow.address;
+
+  const syntheticEvent: Omit<ResolvedPublicEvent, 'id'> & { id: number | null } = {
+    id: null,
+    user_id: user.id,
+    mailbox_id: mailboxRow.id,
+    slug: '',
+    title,
+    description: '',
+    duration_minutes: durationMinutes,
+    location_type: locationType,
+    location_value: locationValue,
+    is_active: 1,
+    attachments_json: '[]',
+    linked_signature_template_id: null,
+    sender_mode: normalizeSenderMode(input.senderMode ?? linkedEvent?.sender_mode),
+    company_sender_prefix: sanitizeCompanySenderPrefix(
+      input.companySenderPrefix ?? linkedEvent?.company_sender_prefix,
+    ),
+    created_at: Date.now(),
+    mailbox_address: mailboxRow.address,
+    mailbox_display_name: mailboxRow.display_name,
+    mailbox_brand_label: mailboxRow.brand_label,
+    host_name: hostDisplayName,
+    user_name: user.name,
+    user_email: user.email,
+  };
+
+  const { booking, sentCount, failedRecipients } = await createConfirmedBookingInternal(env, syntheticEvent, {
+    startTimeUtc,
+    endTimeUtc,
+    guestName: primaryRecordName,
+    primaryGreetingName: primary.explicitName,
+    guestEmail: primary.email,
+    guestTimezone: effectiveTz,
+    guestNotes: input.notes ?? '',
+    additionalGuests: extraGuests,
+    senderModeOverride: input.senderMode,
+    companySenderPrefixOverride: input.companySenderPrefix,
+    originUrl: input.originUrl,
+    isDirectInvite: true,
+    customTitle: title,
+    customLocation: locationValue,
+    customDurationMinutes: durationMinutes,
+  });
+
+  return {
+    sentCount,
+    totalRecipients: recipients.length,
+    failedRecipients,
+    booking,
+  };
 }
 
 // ── Custom bookings.<domain> Subdomain Directory & Domain-Slug Resolvers ─────────────────────

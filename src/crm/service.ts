@@ -265,9 +265,9 @@ export async function getCrmContactProfile(
       guest_timezone: string;
     }>(
       db,
-      `SELECT b.id, et.title AS event_title, b.start_time_utc, b.end_time_utc, b.status, b.guest_timezone
+      `SELECT b.id, COALESCE(NULLIF(b.custom_title, ''), et.title, 'Meeting') AS event_title, b.start_time_utc, b.end_time_utc, b.status, b.guest_timezone
          FROM bookings b
-         JOIN booking_event_types et ON et.id = b.event_type_id
+         LEFT JOIN booking_event_types et ON et.id = b.event_type_id
         WHERE b.user_id = ? AND LOWER(b.guest_email) = ?
         ORDER BY b.start_time_utc DESC
         LIMIT 10`,
