@@ -23,23 +23,21 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { api, del, errorText, get, patch, post, put } from '../../web/lib/api';
+import { api, del, errorText, get, patch, post } from '../../web/lib/api';
 import { bytes } from '../../web/lib/format';
 import { useAction, useInvalidate } from '../../web/lib/hooks';
 import { copyText } from '../../web/lib/utils';
 import type { Mailbox } from '../../web/lib/types';
 import { Button } from '../../web/components/ui/button';
 import { Field, Input, Select, Switch } from '../../web/components/ui/form';
-import { Alert, Badge, Card, CardHeader, EmptyState, PageHeader, PageSpinner, StatusPill } from '../../web/components/ui/misc';
+import { Alert, Badge, Card, EmptyState, PageHeader, PageSpinner, StatusPill } from '../../web/components/ui/misc';
 import { ConfirmDialog, Dialog, useToast } from '../../web/components/ui/overlay';
 import {
   BOOKING_LOCATION_LABELS,
-  COMMON_TIMEZONES,
   DEFAULT_COMPANY_SENDER_PREFIX,
   formatCompanyDisplayName,
   MAX_BOOKING_EVENT_ATTACHMENTS,
   MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
-  type AvailabilityDay,
   type BookingDomainStatusInfo,
   type BookingEventAttachment,
   type BookingEventType,
@@ -48,12 +46,11 @@ import {
   type BookingSenderMode,
   type UserAvailability,
 } from '../shared/types';
+import { AvailabilityEditor } from './AvailabilityEditor';
 import { DescriptionEditor } from './DescriptionEditor';
 import { descriptionToPlainPreview } from './descriptionHtml';
 import { SendBookingInviteDialog } from './SendBookingInviteDialog';
 import { SenderIdentityField } from './SenderIdentityField';
-
-const DAY_LABELS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 function formatBookingTime(startUtc: number, endUtc: number, tz: string): string {
   try {
@@ -520,95 +517,6 @@ export default function CalendarBookingPage() {
         </ConfirmDialog>
       </div>
     </div>
-  );
-}
-
-function AvailabilityEditor({ initial, onSaved }: { initial: UserAvailability; onSaved: () => void }) {
-  const detectedTz = (() => {
-    try {
-      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-    } catch {
-      return 'UTC';
-    }
-  })();
-
-  const [timezone, setTimezone] = useState(initial.timezone);
-  const [days, setDays] = useState<AvailabilityDay[]>(initial.days);
-  const { run, busy } = useAction();
-
-  useEffect(() => {
-    setTimezone(initial.timezone);
-    setDays(initial.days);
-  }, [initial]);
-
-  const tzOptions = [...new Set([detectedTz, timezone, ...COMMON_TIMEZONES])];
-
-  return (
-    <Card>
-      <CardHeader
-        icon={<Globe />}
-        title="Weekly Working Hours & Timezone"
-        description="Applied to all of your booking event types. Visitors automatically see slots converted to their local browser timezone."
-      />
-      <div className="space-y-5 p-5">
-        <div className="max-w-sm">
-          <Field label="Your timezone" hint="IANA timezone used to interpret your weekly working hours.">
-            <Select value={timezone} onChange={(e) => setTimezone(e.target.value)}>
-              {tzOptions.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-
-        <div className="divide-y divide-border rounded-xl border border-border">
-          {days.map((d) => (
-            <div key={d.dayOfWeek} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-              <div className="flex w-36 items-center gap-3">
-                <Switch
-                  checked={d.isEnabled}
-                  onChange={(isEnabled) => setDays((prev) => prev.map((item) => (item.dayOfWeek === d.dayOfWeek ? { ...item, isEnabled } : item)))}
-                  label={DAY_LABELS[d.dayOfWeek]}
-                />
-                <span className={d.isEnabled ? 'font-medium text-fg' : 'text-muted'}>{DAY_LABELS[d.dayOfWeek]}</span>
-              </div>
-              {d.isEnabled ? (
-                <div className="flex items-center gap-2">
-                  <Input
-                    type="time"
-                    value={d.startTime}
-                    onChange={(e) => setDays((prev) => prev.map((item) => (item.dayOfWeek === d.dayOfWeek ? { ...item, startTime: e.target.value } : item)))}
-                    className="h-8 w-32 text-xs"
-                  />
-                  <span className="text-xs text-muted">to</span>
-                  <Input
-                    type="time"
-                    value={d.endTime}
-                    onChange={(e) => setDays((prev) => prev.map((item) => (item.dayOfWeek === d.dayOfWeek ? { ...item, endTime: e.target.value } : item)))}
-                    className="h-8 w-32 text-xs"
-                  />
-                </div>
-              ) : (
-                <span className="text-xs text-faint">Unavailable</span>
-              )}
-            </div>
-          ))}
-        </div>
-
-        <div className="flex justify-end">
-          <Button
-            variant="primary"
-            size="sm"
-            loading={busy === 'save-avail'}
-            onClick={() => run('save-avail', () => put('/booking/availability', { timezone, days }).then(onSaved), 'Weekly availability saved')}
-          >
-            Save availability
-          </Button>
-        </div>
-      </div>
-    </Card>
   );
 }
 

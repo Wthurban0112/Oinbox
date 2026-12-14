@@ -19,6 +19,7 @@ import {
   MAX_BOOKING_EVENT_ATTACHMENTS,
   MAX_BOOKING_EVENT_ATTACHMENTS_BYTES,
   type AvailabilityDay,
+  type AvailabilityInterval,
   type AvailableSlot,
   type BookingConfirmation,
   type BookingEventAttachment,
@@ -82,6 +83,8 @@ interface AvailabilityRow {
   start_time: string;
   end_time: string;
   is_enabled: number;
+  intervals_json?: string | null;
+  buffer_minutes?: number | null;
 }
 
 const DIRECT_INVITE_SENTINEL_SLUG = '__direct-invites__';
@@ -416,33 +419,89 @@ function bookingUid(bookingId: number, hostEmail: string): string {
   return `oinbox-booking-${bookingId}@${domainOf(hostEmail) || 'openinbox.local'}`;
 }
 
-async function loadUserAvailabilityInternal(db: D1Database, userId: number): Promise<{ timezone: string; days: AvailabilityDay[] }> {
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+function parseDayIntervalsJson(
+  raw: string | null | undefined,
+  fallbackStart: string,
+  fallbackEnd: string,
+): AvailabilityInterval[] {
+  const safeStart = fallbackStart?.trim() || '09:00';
+  const safeEnd = fallbackEnd?.trim() || '17:00';
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const cleaned = parsed
+          .filter(
+            (iv): iv is AvailabilityInterval =>
+              Boolean(iv) && typeof iv.startTime === 'string' && typeof iv.endTime === 'string',
+          )
+          .map((iv) => ({ startTime: iv.startTime.trim(), endTime: iv.endTime.trim() }))
+          .filter((iv) => /^\d{2}:\d{2}$/.test(iv.startTime) && /^\d{2}:\d{2}$/.test(iv.endTime));
+        if (cleaned.length > 0) return cleaned;
+      }
+    } catch {
+      // Fall back to legacy single start_time / end_time columns.
+    }
+  }
+  return [{ startTime: safeStart, endTime: safeEnd }];
+}
+
+async function loadUserAvailabilityInternal(
+  db: D1Database,
+  userId: number,
+): Promise<{ timezone: string; bufferMinutes: number; days: AvailabilityDay[] }> {
   const rows = await all<AvailabilityRow>(
     db,
     'SELECT * FROM booking_availability WHERE user_id = ? ORDER BY day_of_week ASC',
     userId,
   );
   if (!rows.length) {
-    return { timezone: 'UTC', days: defaultAvailabilityDays() };
+    return {
+      timezone: 'UTC',
+      bufferMinutes: 0,
+      days: defaultAvailabilityDays().map((d) => ({
+        ...d,
+        intervals: [{ startTime: d.startTime, endTime: d.endTime }],
+      })),
+    };
   }
   const byDay = new Map(rows.map((r) => [r.day_of_week, r]));
   const timezone = isValidTimezone(rows[0].timezone) ? rows[0].timezone : 'UTC';
+  const rawBuffer = rows.find((r) => typeof r.buffer_minutes === 'number')?.buffer_minutes ?? 0;
+  const bufferMinutes = Math.max(0, Math.min(120, Math.round(rawBuffer)));
   const days: AvailabilityDay[] = [0, 1, 2, 3, 4, 5, 6].map((dow) => {
     const r = byDay.get(dow);
-    return r
-      ? { dayOfWeek: dow, startTime: r.start_time, endTime: r.end_time, isEnabled: !!r.is_enabled }
-      : { dayOfWeek: dow, startTime: '09:00', endTime: '17:00', isEnabled: false };
+    if (!r) {
+      return {
+        dayOfWeek: dow,
+        startTime: '09:00',
+        endTime: '17:00',
+        isEnabled: false,
+        intervals: [{ startTime: '09:00', endTime: '17:00' }],
+      };
+    }
+    const intervals = parseDayIntervalsJson(r.intervals_json, r.start_time, r.end_time);
+    return {
+      dayOfWeek: dow,
+      startTime: intervals[0]?.startTime || r.start_time || '09:00',
+      endTime: intervals[intervals.length - 1]?.endTime || r.end_time || '17:00',
+      isEnabled: !!r.is_enabled,
+      intervals,
+    };
   });
-  return { timezone, days };
+  return { timezone, bufferMinutes, days };
 }
 
 // ── Authenticated Availability CRUD ──────────────────────────────────────────────────────────
 
 export async function getUserAvailability(env: Env, user: SessionUser): Promise<UserAvailability> {
-  const { timezone, days } = await loadUserAvailabilityInternal(env.DB, user.id);
+  const { timezone, bufferMinutes, days } = await loadUserAvailabilityInternal(env.DB, user.id);
   return {
     username: usernameFromEmail(user.email),
     timezone,
+    bufferMinutes,
     days,
   };
 }
@@ -450,39 +509,85 @@ export async function getUserAvailability(env: Env, user: SessionUser): Promise<
 export async function saveUserAvailability(
   env: Env,
   user: SessionUser,
-  input: { timezone: string; days: AvailabilityDay[] },
+  input: { timezone: string; bufferMinutes?: number; days: AvailabilityDay[] },
 ): Promise<UserAvailability> {
   const tz = input.timezone.trim() || 'UTC';
   if (!isValidTimezone(tz)) throw badRequest(`Invalid IANA timezone: ${tz}`);
 
-  const dayMap = new Map<number, AvailabilityDay>();
+  const bufferMinutes =
+    input.bufferMinutes !== undefined ? Math.round(input.bufferMinutes) : 0;
+  if (!Number.isFinite(bufferMinutes) || bufferMinutes < 0 || bufferMinutes > 120) {
+    throw badRequest('Buffer between meetings must be between 0 and 120 minutes.');
+  }
+
+  const dayMap = new Map<number, { isEnabled: boolean; intervals: AvailabilityInterval[] }>();
   for (const d of input.days) {
     if (!Number.isInteger(d.dayOfWeek) || d.dayOfWeek < 0 || d.dayOfWeek > 6) {
       throw badRequest('dayOfWeek must be an integer between 0 (Sun) and 6 (Sat).');
     }
-    const startMin = parseHhMm(d.startTime);
-    const endMin = parseHhMm(d.endTime);
-    if (d.isEnabled && endMin <= startMin) {
-      throw badRequest(`End time must be after start time for day ${d.dayOfWeek}.`);
+    const dayName = DAY_NAMES[d.dayOfWeek] ?? `day ${d.dayOfWeek}`;
+    const rawIntervals: AvailabilityInterval[] =
+      d.intervals && d.intervals.length > 0
+        ? d.intervals.map((iv) => ({ startTime: iv.startTime.trim(), endTime: iv.endTime.trim() }))
+        : [{ startTime: (d.startTime || '09:00').trim(), endTime: (d.endTime || '17:00').trim() }];
+
+    if (rawIntervals.length > 6) {
+      throw badRequest(`You can configure up to 6 time intervals on ${dayName}.`);
     }
+
+    const parsed = rawIntervals.map((iv) => ({
+      startTime: iv.startTime,
+      endTime: iv.endTime,
+      startMin: parseHhMm(iv.startTime),
+      endMin: parseHhMm(iv.endTime),
+    }));
+
+    if (d.isEnabled) {
+      for (const iv of parsed) {
+        if (iv.endMin <= iv.startMin) {
+          throw badRequest(`End time must be after start time on ${dayName}.`);
+        }
+      }
+      parsed.sort((a, b) => a.startMin - b.startMin);
+      for (let i = 1; i < parsed.length; i++) {
+        if (parsed[i].startMin < parsed[i - 1].endMin) {
+          throw badRequest(`Time intervals on ${dayName} cannot overlap.`);
+        }
+      }
+    }
+
     dayMap.set(d.dayOfWeek, {
-      dayOfWeek: d.dayOfWeek,
-      startTime: d.startTime.trim(),
-      endTime: d.endTime.trim(),
       isEnabled: Boolean(d.isEnabled),
+      intervals: parsed.map((iv) => ({ startTime: iv.startTime, endTime: iv.endTime })),
     });
   }
 
   const stmts: D1PreparedStatement[] = [env.DB.prepare('DELETE FROM booking_availability WHERE user_id = ?').bind(user.id)];
   for (let dow = 0; dow <= 6; dow++) {
-    const d = dayMap.get(dow) ?? { dayOfWeek: dow, startTime: '09:00', endTime: '17:00', isEnabled: false };
+    const entry = dayMap.get(dow) ?? {
+      isEnabled: false,
+      intervals: [{ startTime: '09:00', endTime: '17:00' }],
+    };
+    const firstStart = entry.intervals[0]?.startTime || '09:00';
+    const lastEnd = entry.intervals[entry.intervals.length - 1]?.endTime || '17:00';
     stmts.push(
       env.DB
         .prepare(
-          `INSERT INTO booking_availability (id, user_id, timezone, day_of_week, start_time, end_time, is_enabled)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO booking_availability
+            (id, user_id, timezone, day_of_week, start_time, end_time, is_enabled, intervals_json, buffer_minutes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
-        .bind(newId(), user.id, tz, dow, d.startTime, d.endTime, d.isEnabled ? 1 : 0),
+        .bind(
+          newId(),
+          user.id,
+          tz,
+          dow,
+          firstStart,
+          lastEnd,
+          entry.isEnabled ? 1 : 0,
+          JSON.stringify(entry.intervals),
+          bufferMinutes,
+        ),
     );
   }
   await env.DB.batch(stmts);
@@ -977,6 +1082,7 @@ async function computeOpenSlotsForEvent(
     days: avail.days,
     durationMinutes: ev.duration_minutes,
     busyIntervals: busy.map((b) => ({ start: b.start_time_utc, end: b.end_time_utc })),
+    bufferMinutes: avail.bufferMinutes,
     fromDate,
     toDate,
     minNoticeMinutes,
