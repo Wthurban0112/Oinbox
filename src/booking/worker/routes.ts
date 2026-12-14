@@ -40,15 +40,22 @@ import { extractBookingsSubdomain } from './subdomain';
 
 export const bookingRoutes = new Hono<AppBindings>();
 
-const daySchema = z.object({
-  dayOfWeek: z.number().int().min(0).max(6),
+const intervalSchema = z.object({
   startTime: z.string().regex(/^\d{2}:\d{2}$/),
   endTime: z.string().regex(/^\d{2}:\d{2}$/),
+});
+
+const daySchema = z.object({
+  dayOfWeek: z.number().int().min(0).max(6),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/).optional().default('09:00'),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/).optional().default('17:00'),
   isEnabled: z.boolean(),
+  intervals: z.array(intervalSchema).max(6).optional(),
 });
 
 const availabilitySchema = z.object({
   timezone: z.string().trim().min(1).max(80),
+  bufferMinutes: z.number().int().min(0).max(120).optional(),
   days: z.array(daySchema).min(1).max(7),
 });
 
@@ -87,6 +94,15 @@ bookingRoutes.get('/booking/availability', async (c) => {
 });
 
 bookingRoutes.put('/booking/availability', async (c) => {
+  const input = await parseBody(c, availabilitySchema);
+  return c.json(await saveUserAvailability(c.env, currentUser(c), input));
+});
+
+bookingRoutes.get('/bookings/availability', async (c) => {
+  return c.json(await getUserAvailability(c.env, currentUser(c)));
+});
+
+bookingRoutes.put('/bookings/availability', async (c) => {
   const input = await parseBody(c, availabilitySchema);
   return c.json(await saveUserAvailability(c.env, currentUser(c), input));
 });

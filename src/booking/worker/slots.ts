@@ -102,11 +102,23 @@ export function formatFriendlyRange(startTimeUtc: number, endTimeUtc: number, ti
   return `${dateFmt.format(new Date(startTimeUtc))}, ${timeFmt.format(new Date(startTimeUtc))} - ${timeFmt.format(new Date(endTimeUtc))}`;
 }
 
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.round(a));
+  let y = Math.abs(Math.round(b));
+  while (y !== 0) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x || 1;
+}
+
 export function computeSlotsFromAvailability(params: {
   timezone: string;
   days: AvailabilityDay[];
   durationMinutes: number;
   busyIntervals: Array<{ start: number; end: number }>;
+  bufferMinutes?: number;
   fromDate: string;
   toDate: string;
   nowMs?: number;
@@ -121,6 +133,8 @@ export function computeSlotsFromAvailability(params: {
   const nowMs = params.nowMs ?? Date.now();
   const minNoticeMs = (params.minNoticeMinutes ?? 15) * 60_000;
   const maxDaysAhead = params.maxDaysAhead ?? 60;
+  const bufferMin = Math.max(0, Math.min(120, Math.round(params.bufferMinutes ?? 0)));
+  const bufferMs = bufferMin * 60_000;
   const tz = isValidTimezone(timezone) ? timezone : 'UTC';
   const todayInTz = formatDateInTz(nowMs, tz);
   const maxDate = addDays(todayInTz, maxDaysAhead);
@@ -135,29 +149,44 @@ export function computeSlotsFromAvailability(params: {
   const dayMap = new Map(days.map((d) => [d.dayOfWeek, d]));
   const earliestAllowed = nowMs + minNoticeMs;
   const durationMs = durationMinutes * 60_000;
-  const stepMin = durationMinutes < 30 ? durationMinutes : 30;
+  const baseStep = durationMinutes < 30 ? durationMinutes : 30;
+  const stepMin = bufferMin > 0 ? Math.max(5, gcd(baseStep, bufferMin)) : baseStep;
 
   const slots: AvailableSlot[] = [];
+  const seenStarts = new Set<number>();
   let cursor = clampedFrom;
   while (cursor <= finalTo) {
     const dow = dayOfWeekForDate(cursor);
     const rule = dayMap.get(dow);
     if (rule && rule.isEnabled) {
-      const startMin = parseHhMm(rule.startTime);
-      const endMin = parseHhMm(rule.endTime);
-      for (let m = startMin; m + durationMinutes <= endMin; m += stepMin) {
-        const startTimeUtc = zonedMinutesToUtc(cursor, m, tz);
-        const endTimeUtc = startTimeUtc + durationMs;
-        if (startTimeUtc < earliestAllowed) continue;
-        const overlaps = busyIntervals.some((b) => startTimeUtc < b.end && endTimeUtc > b.start);
-        if (overlaps) continue;
-        slots.push({
-          startTimeUtc,
-          endTimeUtc,
-          startIso: new Date(startTimeUtc).toISOString(),
-          endIso: new Date(endTimeUtc).toISOString(),
-          date: cursor,
-        });
+      const rawIntervals =
+        rule.intervals && rule.intervals.length > 0
+          ? rule.intervals
+          : [{ startTime: rule.startTime || '09:00', endTime: rule.endTime || '17:00' }];
+      const parsedIntervals = rawIntervals
+        .map((iv) => ({ startMin: parseHhMm(iv.startTime), endMin: parseHhMm(iv.endTime) }))
+        .filter((iv) => iv.endMin > iv.startMin)
+        .sort((a, b) => a.startMin - b.startMin);
+
+      for (const iv of parsedIntervals) {
+        for (let m = iv.startMin; m + durationMinutes <= iv.endMin; m += stepMin) {
+          const startTimeUtc = zonedMinutesToUtc(cursor, m, tz);
+          if (seenStarts.has(startTimeUtc)) continue;
+          const endTimeUtc = startTimeUtc + durationMs;
+          if (startTimeUtc < earliestAllowed) continue;
+          const overlaps = busyIntervals.some(
+            (b) => startTimeUtc < b.end + bufferMs && endTimeUtc > b.start - bufferMs,
+          );
+          if (overlaps) continue;
+          seenStarts.add(startTimeUtc);
+          slots.push({
+            startTimeUtc,
+            endTimeUtc,
+            startIso: new Date(startTimeUtc).toISOString(),
+            endIso: new Date(endTimeUtc).toISOString(),
+            date: cursor,
+          });
+        }
       }
     }
     cursor = addDays(cursor, 1);
