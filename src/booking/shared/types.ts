@@ -106,7 +106,7 @@ export interface BookingDomainStatusInfo {
 
 export interface BookingRecord {
   id: number;
-  eventTypeId: number;
+  eventTypeId: number | null;
   eventTypeTitle: string;
   eventTypeSlug: string;
   locationType: BookingLocationType;
