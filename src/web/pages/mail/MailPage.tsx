@@ -99,6 +99,14 @@ function MailApp() {
       return value;
     });
   }, []);
+  const [crmFocusContact, setCrmFocusContact] = useState<{ email: string; name?: string; nonce: number } | null>(null);
+  const openCrmContact = useCallback(
+    (email: string, name?: string) => {
+      setCrmFocusContact({ email, name, nonce: Date.now() });
+      setCrmOpen(true);
+    },
+    [setCrmOpen],
+  );
   const [composers, setComposers] = useState<ComposeState[]>([]);
   const [replyRequest, setReplyRequest] = useState<{ kind: 'reply' | 'replyAll' | 'forward'; nonce: number } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -479,6 +487,7 @@ function MailApp() {
             onToggleAi={() => setAiOpen((v) => !v)}
             crmOpen={crmOpen}
             onToggleCrm={() => setCrmOpen((v) => !v)}
+            onOpenCrmContact={openCrmContact}
             showBrandBadge={mailboxParam === 'all' && mailboxes.length > 1}
           />
         ) : (
@@ -507,6 +516,7 @@ function MailApp() {
             <CrmContactPanel
               threadId={threadId}
               mailboxes={mailboxes}
+              focusContact={crmFocusContact}
               onClose={() => setCrmOpen(false)}
               onSelectThread={(tid, mid) => {
                 const targetBox = mailboxParam === 'all' ? 'all' : String(mid);
