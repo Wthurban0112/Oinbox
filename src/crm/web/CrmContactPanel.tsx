@@ -86,11 +86,13 @@ function docStatusTone(status: string): 'success' | 'warning' | 'danger' | 'prim
 export function CrmContactPanel({
   threadId,
   mailboxes,
+  focusContact,
   onClose,
   onSelectThread,
 }: {
   threadId: number;
   mailboxes: Mailbox[];
+  focusContact?: { email: string; name?: string; nonce: number } | null;
   onClose: () => void;
   onSelectThread: (threadId: number, mailboxId: number) => void;
 }) {
@@ -107,8 +109,20 @@ export function CrmContactPanel({
     enabled: threadId > 0,
   });
 
-  const contacts = useMemo(() => extractExternalContacts(threadQ.data, own), [threadQ.data, own]);
+  const contacts = useMemo(() => {
+    const base = extractExternalContacts(threadQ.data, own);
+    const focusAddr = focusContact?.email?.trim().toLowerCase();
+    if (focusAddr && !base.some((c) => c.address === focusAddr)) {
+      return [{ address: focusAddr, name: focusContact?.name?.trim() || '' }, ...base];
+    }
+    return base;
+  }, [threadQ.data, own, focusContact]);
   const [selectedEmail, setSelectedEmail] = useState<string>('');
+
+  useEffect(() => {
+    const focusAddr = focusContact?.email?.trim().toLowerCase();
+    if (focusAddr) setSelectedEmail(focusAddr);
+  }, [focusContact?.email, focusContact?.nonce]);
 
   useEffect(() => {
     if (!contacts.length) {
