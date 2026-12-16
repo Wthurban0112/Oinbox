@@ -41,8 +41,8 @@ beforeEach(() => {
   fakes.reset();
 });
 
-describe('Direct Calendar Invite (POST /api/bookings/direct-invite)', () => {
-  it('sends an ad-hoc direct .ics calendar invite without requiring an Event Type, personalizes greetings via explicit name + CRM, uses Company sender mode, blocks public slots, logs activity, and supports cancellation & multi-tenant isolation', async () => {
+describe('Direct Calendar Invite & Individual To: Dispatch + CRM Contact Picker', () => {
+  it('sends private individual To: .ics invites per recipient with unique bookings/cancel tokens, auto-saves new CRM contacts, blocks public slots, and supports independent cancellation', async () => {
     const admin = new Client();
     const { domainId } = await setupInstance(admin);
     await connectResend(admin, domainId);
@@ -104,7 +104,7 @@ describe('Direct Calendar Invite (POST /api/bookings/direct-invite)', () => {
     // Verify user currently has ZERO Event Types — direct invite must still succeed!
     expect((await admin.get('/api/booking/event-types')).eventTypes).toHaveLength(0);
 
-    // Send Direct Calendar Invite to 3 recipients with Company sender identity
+    // Send Direct Calendar Invite to 3 recipients with Company sender identity & auto-save new contacts
     const res = await admin.post('/api/bookings/direct-invite', {
       mailboxId: box.id,
       title: 'Project Walk-Through',
@@ -121,6 +121,7 @@ describe('Direct Calendar Invite (POST /api/bookings/direct-invite)', () => {
       notes: 'Review site plans and Q1 milestone schedule.',
       senderMode: 'company',
       companySenderPrefix: 'booking+invite',
+      saveNewContacts: true,
     });
 
     expect(res.sentCount).toBe(3);
@@ -129,12 +130,21 @@ describe('Direct Calendar Invite (POST /api/bookings/direct-invite)', () => {
     expect(res.booking.eventTypeTitle).toBe('Project Walk-Through');
     expect(res.booking.locationValue).toBe('https://meet.google.com/proj-walk');
     expect(res.booking.status).toBe('confirmed');
+    expect(res.bookings).toHaveLength(3);
 
-    // Inspect sent Resend emails (3 guests + 1 host copy = 4)
+    // Each recipient gets a unique booking id and cancel token
+    const bookingIds = new Set((res.bookings as Array<{ id: number }>).map((b) => b.id));
+    const cancelTokens = new Set((res.bookings as Array<{ cancelToken: string }>).map((b) => b.cancelToken));
+    expect(bookingIds.size).toBe(3);
+    expect(cancelTokens.size).toBe(3);
+
+    // Inspect sent Resend emails (3 individual guest emails + 1 host summary copy = 4)
     const sentEmails = fakes.state.resend.emails as Array<{
       from: string;
       reply_to?: string | string[];
       to: string[];
+      cc?: string[];
+      bcc?: string[];
       subject: string;
       text: string;
       attachments?: Array<{ filename: string; content: string }>;
@@ -147,37 +157,66 @@ describe('Direct Calendar Invite (POST /api/bookings/direct-invite)', () => {
     expect(janeMail).toBeTruthy();
     expect(opsMail).toBeTruthy();
 
-    // Company From header + Reply-To host mailbox + host mailbox display name in body
+    // STRICT PRIVACY: Each recipient gets their own To: email with no cc/bcc and no other recipient addresses
+    for (const [mail, expectedAddr, forbiddenAddrs] of [
+      [johnMail!, 'john@client.test', ['jane@client.test', 'ops@client.test']],
+      [janeMail!, 'jane@client.test', ['john@client.test', 'ops@client.test']],
+      [opsMail!, 'ops@client.test', ['john@client.test', 'jane@client.test']],
+    ] as const) {
+      expect(mail.to).toHaveLength(1);
+      expect(mail.to[0]).toContain(expectedAddr);
+      expect(mail.cc ?? []).toHaveLength(0);
+      expect(mail.bcc ?? []).toHaveLength(0);
+      for (const other of forbiddenAddrs) {
+        expect(mail.text).not.toContain(other);
+      }
+      const icsAtt = mail.attachments?.find((a) => a.filename === 'invite.ics');
+      expect(icsAtt).toBeTruthy();
+      const icsText = Buffer.from(icsAtt!.content, 'base64')
+        .toString('utf8')
+        .replace(/\r?\n[ \t]/g, '');
+      expect(icsText).toContain('METHOD:REQUEST');
+      expect(icsText).toContain('SUMMARY:Project Walk-Through');
+      expect(icsText).toContain('LOCATION:https://meet.google.com/proj-walk');
+      expect(icsText).toContain('Review site plans and Q1 milestone schedule.');
+      expect(icsText).toContain(`mailto:${expectedAddr}`);
+      for (const other of forbiddenAddrs) {
+        expect(icsText).not.toContain(`mailto:${other}`);
+      }
+    }
+
+    // Company From header + host mailbox display name in body + personalized greetings
     expect(johnMail!.from).toContain('Acme Construction');
     expect(johnMail!.from).toContain('booking+invite@');
     expect(johnMail!.text).toContain('Hi John Doe,');
     expect(johnMail!.text).toContain('Frank Powell invited you to "Project Walk-Through".');
     expect(johnMail!.text).toContain('Review site plans and Q1 milestone schedule.');
-
-    // CRM auto-lookup greeting for Jane, clean fallback greeting for unnamed ops@
     expect(janeMail!.text).toContain('Hi Jane Carter,');
     expect(opsMail!.text).toMatch(/^Hi,\n/);
 
-    // Verify .ics attachment is valid RFC 5545 METHOD:REQUEST with all attendees & agenda
-    const icsAtt = johnMail!.attachments?.find((a) => a.filename === 'invite.ics');
-    expect(icsAtt).toBeTruthy();
-    const icsText = Buffer.from(icsAtt!.content, 'base64')
-      .toString('utf8')
-      .replace(/\r?\n[ \t]/g, '');
-    expect(icsText).toContain('METHOD:REQUEST');
-    expect(icsText).toContain('SUMMARY:Project Walk-Through');
-    expect(icsText).toContain('LOCATION:https://meet.google.com/proj-walk');
-    expect(icsText).toContain('Review site plans and Q1 milestone schedule.');
-    expect(icsText).toContain('mailto:john@client.test');
-    expect(icsText).toContain('mailto:jane@client.test');
-    expect(icsText).toContain('mailto:ops@client.test');
+    // Auto-save new recipients persisted john@ and ops@ to crm_contacts without clobbering jane@'s company
+    const savedJohn = await admin.get('/api/crm/contact?email=john%40client.test');
+    expect(savedJohn.contact.id).toBeTruthy();
+    expect(savedJohn.contact.fullName).toBe('John Doe');
+    const savedOps = await admin.get('/api/crm/contact?email=ops%40client.test');
+    expect(savedOps.contact.id).toBeTruthy();
+    const savedJane = await admin.get('/api/crm/contact?email=jane%40client.test');
+    expect(savedJane.contact.fullName).toBe('Jane Carter');
+    expect(savedJane.contact.company).toBe('Carter Builders');
 
-    // Booking appears in host Bookings list without needing any Event Type
+    // All 3 individual bookings appear in host Bookings list & each recipient's CRM 360 history
     const hostBookings = await admin.get('/api/booking/bookings?scope=upcoming');
-    expect(hostBookings.bookings).toHaveLength(1);
+    expect(hostBookings.bookings).toHaveLength(3);
     expect(hostBookings.bookings[0].eventTypeTitle).toBe('Project Walk-Through');
     expect(hostBookings.bookings[0].durationMinutes).toBe(45);
     expect(hostBookings.bookings[0].locationValue).toBe('https://meet.google.com/proj-walk');
+
+    expect(
+      (savedJohn.history.bookings as Array<{ eventTitle: string }>).some((b) => b.eventTitle === 'Project Walk-Through'),
+    ).toBe(true);
+    expect(
+      (savedJane.history.bookings as Array<{ eventTitle: string }>).some((b) => b.eventTitle === 'Project Walk-Through'),
+    ).toBe(true);
 
     // Public .ics download endpoint works for the ad-hoc booking
     const icsDownloadRes = await anon.request('GET', res.booking.icsDownloadUrl);
@@ -210,23 +249,148 @@ describe('Direct Calendar Invite (POST /api/bookings/direct-invite)', () => {
       ),
     ).toBe(true);
 
-    // CRM 360 sidebar includes the ad-hoc booking for primary guest
-    const crmRes = await admin.get('/api/crm/contact?email=john%40client.test');
-    expect(
-      (crmRes.history.bookings as Array<{ eventTitle: string }>).some((b) => b.eventTitle === 'Project Walk-Through'),
-    ).toBe(true);
-
-    // Cancelling the ad-hoc booking by host sends METHOD:CANCEL .ics and frees the slot
+    // Cancelling just John's booking sends cancel email only to John + host (2 emails), leaving Jane & Ops confirmed
     const beforeCancelCount = sentEmails.length;
-    await admin.post(`/api/booking/bookings/${res.booking.id}/cancel`, { reason: 'Rescheduling' });
+    await admin.post(`/api/booking/bookings/${res.bookings[0].id}/cancel`, { reason: 'Rescheduling' });
     const cancelEmails = sentEmails.slice(beforeCancelCount);
-    expect(cancelEmails.length).toBe(4);
+    expect(cancelEmails.length).toBe(2);
     const cancelIcsAtt = cancelEmails[0].attachments?.find((a) => a.filename === 'cancel.ics');
     expect(Buffer.from(cancelIcsAtt!.content, 'base64').toString('utf8')).toContain('METHOD:CANCEL');
 
-    const slotsAfterCancel = await anon.get(`/api/public/book/admin/intro-call/slots?from=${dateStr}&to=${dateStr}`);
-    expect((slotsAfterCancel.slots as Array<{ startIso: string }>).map((s) => s.startIso)).toContain(
+    // Slot stays blocked until the remaining two independent bookings are also cancelled
+    const slotsAfterFirstCancel = await anon.get(`/api/public/book/admin/intro-call/slots?from=${dateStr}&to=${dateStr}`);
+    expect((slotsAfterFirstCancel.slots as Array<{ startIso: string }>).map((s) => s.startIso)).not.toContain(
       `${dateStr}T10:00:00.000Z`,
     );
+
+    await admin.post(`/api/booking/bookings/${res.bookings[1].id}/cancel`, { reason: 'Rescheduling' });
+    await admin.post(`/api/booking/bookings/${res.bookings[2].id}/cancel`, { reason: 'Rescheduling' });
+
+    const slotsAfterAllCancelled = await anon.get(`/api/public/book/admin/intro-call/slots?from=${dateStr}&to=${dateStr}`);
+    expect((slotsAfterAllCancelled.slots as Array<{ startIso: string }>).map((s) => s.startIso)).toContain(
+      `${dateStr}T10:00:00.000Z`,
+    );
+  });
+
+  it('searches and isolates GET /api/crm/contacts per user_id and dispatches individual To: booking links with optional CRM auto-save', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [box] = await admin.get('/api/mailboxes');
+    await ensureBookingTables(env.DB);
+    await ensureCrmTables(env.DB);
+
+    const bob = await createMember(admin, 'bob-crm@example.com');
+    const anon = new Client();
+    await anon.init();
+
+    // Unauthenticated request rejected
+    expect(await anon.status('GET', '/api/crm/contacts')).toBe(401);
+
+    // Seed CRM contacts for admin
+    await admin.put('/api/crm/contact', {
+      email: 'alice@northstar.test',
+      fullName: 'Alice Vance',
+      company: 'Northstar Logistics',
+      tags: ['VIP', 'Enterprise'],
+    });
+    await admin.put('/api/crm/contact', {
+      email: 'marcus@ridgeway.test',
+      fullName: 'Marcus Bell',
+      company: 'Ridgeway Civil',
+      tags: ['Partner'],
+    });
+
+    // Seed a separate contact for Bob to verify strict multi-tenant isolation
+    await bob.put('/api/crm/contact', {
+      email: 'bob-private@other.test',
+      fullName: 'Bob Private Client',
+      company: 'Secret Co',
+    });
+
+    // Admin sees only their own contacts
+    const allAdmin = await admin.get('/api/crm/contacts?limit=25');
+    expect(allAdmin.contacts).toHaveLength(2);
+    expect((allAdmin.contacts as Array<{ email: string }>).map((c) => c.email)).not.toContain('bob-private@other.test');
+
+    // Search by company, name, email, and tag
+    const byCompany = await admin.get('/api/crm/contacts?q=Northstar');
+    expect(byCompany.contacts).toHaveLength(1);
+    expect(byCompany.contacts[0].email).toBe('alice@northstar.test');
+    expect(byCompany.contacts[0].full_name).toBe('Alice Vance');
+    expect(byCompany.contacts[0].fullName).toBe('Alice Vance');
+    expect(byCompany.contacts[0].company).toBe('Northstar Logistics');
+
+    const byTag = await admin.get('/api/crm/contacts?q=Partner');
+    expect(byTag.contacts).toHaveLength(1);
+    expect(byTag.contacts[0].email).toBe('marcus@ridgeway.test');
+
+    // Limit parameter respected
+    const limited = await admin.get('/api/crm/contacts?limit=1');
+    expect(limited.contacts).toHaveLength(1);
+
+    // Bob sees ONLY Bob's contact, never Admin's
+    const bobList = await bob.get('/api/crm/contacts?q=Alice');
+    expect(bobList.contacts).toHaveLength(0);
+    const bobAll = await bob.get('/api/crm/contacts');
+    expect(bobAll.contacts).toHaveLength(1);
+    expect(bobAll.contacts[0].email).toBe('bob-private@other.test');
+
+    // Send Booking Link to 1 existing CRM contact + 1 brand-new recipient with saveNewContacts: true
+    const et = await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      slug: 'site-consult',
+      title: 'Site Consultation',
+      durationMinutes: 30,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/site',
+    });
+
+    const sendRes = await admin.post('/api/booking/send-invite', {
+      eventTypeId: et.id,
+      mode: 'send_link',
+      recipients: [
+        { email: 'alice@northstar.test' }, // name from CRM -> Alice Vance
+        { email: 'newlead@prospect.test', name: 'Sam Rivera' },
+      ],
+      saveNewContacts: true,
+    });
+    expect(sendRes.sentCount).toBe(2);
+
+    const sentEmails = fakes.state.resend.emails as Array<{
+      to: string[];
+      cc?: string[];
+      bcc?: string[];
+      text: string;
+    }>;
+    expect(sentEmails).toHaveLength(2);
+    const aliceMail = sentEmails.find((m) => m.to.some((t) => t.includes('alice@northstar.test')));
+    const samMail = sentEmails.find((m) => m.to.some((t) => t.includes('newlead@prospect.test')));
+    expect(aliceMail!.to).toHaveLength(1);
+    expect(aliceMail!.cc ?? []).toHaveLength(0);
+    expect(aliceMail!.bcc ?? []).toHaveLength(0);
+    expect(aliceMail!.text).toContain('Hi Alice Vance,');
+    expect(aliceMail!.text).not.toContain('newlead@prospect.test');
+
+    expect(samMail!.to).toHaveLength(1);
+    expect(samMail!.cc ?? []).toHaveLength(0);
+    expect(samMail!.bcc ?? []).toHaveLength(0);
+    expect(samMail!.text).toContain('Hi Sam Rivera,');
+    expect(samMail!.text).not.toContain('alice@northstar.test');
+
+    // Verify Sam Rivera was auto-saved to admin's crm_contacts
+    const samSearch = await admin.get('/api/crm/contacts?q=Sam%20Rivera');
+    expect(samSearch.contacts).toHaveLength(1);
+    expect(samSearch.contacts[0].email).toBe('newlead@prospect.test');
+
+    // Verify saveNewContacts: false does NOT save brand-new recipient
+    await admin.post('/api/booking/send-invite', {
+      eventTypeId: et.id,
+      mode: 'send_link',
+      recipients: [{ email: 'nosave@temp.test', name: 'Temp Guest' }],
+      saveNewContacts: false,
+    });
+    const noSaveSearch = await admin.get('/api/crm/contacts?q=nosave%40temp.test');
+    expect(noSaveSearch.contacts).toHaveLength(0);
   });
 });

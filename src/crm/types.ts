@@ -10,6 +10,17 @@ export interface CrmContact {
   updatedAt: string | null;
 }
 
+export interface CrmContactSummary {
+  id: string;
+  email: string;
+  fullName: string;
+  full_name: string;
+  company: string;
+  phone: string;
+  tags: string[];
+  updatedAt: string;
+}
+
 export interface CrmThreadItem {
   id: number;
   mailboxId: number;

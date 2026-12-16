@@ -6,7 +6,7 @@ import type { AppBindings } from '../worker/types';
 import { currentUser } from '../worker/auth/middleware';
 import { body } from '../worker/lib/validate';
 import { badRequest } from '../worker/lib/errors';
-import { getCrmContactProfile, upsertCrmContact } from './service';
+import { getCrmContactProfile, listCrmContacts, upsertCrmContact } from './service';
 
 const upsertContactSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -18,6 +18,15 @@ const upsertContactSchema = z.object({
 });
 
 export const crmRoutes = new Hono<AppBindings>();
+
+crmRoutes.get('/crm/contacts', async (c) => {
+  const user = currentUser(c);
+  const query = (c.req.query('q') ?? '').trim();
+  const rawLimit = Number(c.req.query('limit') ?? 25);
+  const limit = Number.isFinite(rawLimit) ? rawLimit : 25;
+  const contacts = await listCrmContacts(c.env.DB, user, { query, limit });
+  return c.json({ contacts });
+});
 
 crmRoutes.get('/crm/contact', async (c) => {
   const user = currentUser(c);
