@@ -2,13 +2,14 @@
 //   Tab 1: Send Booking Link (recipients pick a time on the host's booking page)
 //   Tab 2: Direct Calendar Invite (skips booking link, blocks the slot, and sends .ics immediately)
 // Both modes share personalized recipient greetings with CRM auto-lookup and Send as User / Send as Company identity.
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { CalendarCheck2, Clock, Link2, MapPin, Plus, Send, Sparkles, Users, X } from 'lucide-react';
-import { errorText, get, post } from '../../web/lib/api';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { CalendarCheck2, Clock, Link2, MapPin, Send, Users } from 'lucide-react';
+import { errorText, post } from '../../web/lib/api';
 import type { Mailbox } from '../../web/lib/types';
 import { Button } from '../../web/components/ui/button';
 import { Field, Input, Select, Textarea } from '../../web/components/ui/form';
-import { Alert, Badge } from '../../web/components/ui/misc';
+import { Alert } from '../../web/components/ui/misc';
 import { Dialog } from '../../web/components/ui/overlay';
 import {
   COMMON_TIMEZONES,
@@ -18,15 +19,9 @@ import {
   type BookingSenderMode,
 } from '../shared/types';
 import { parseNamedRecipientString } from '../shared/recipients';
+import { BookingRecipientPicker, type BookingRecipientItem } from './BookingRecipientPicker';
 import { SenderIdentityField } from './SenderIdentityField';
 
-interface RecipientItem {
-  email: string;
-  name: string;
-  fromCrm?: boolean;
-}
-
-const SIMPLE_EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const DURATION_PRESETS = [15, 30, 45, 60] as const;
 
 function defaultDateInTz(tz: string): { date: string; time: string } {
@@ -105,17 +100,17 @@ export function SendBookingInviteDialog({
   const [companySenderPrefix, setCompanySenderPrefix] = useState<string>(
     initialEvent?.companySenderPrefix ?? DEFAULT_COMPANY_SENDER_PREFIX,
   );
-  const [recipients, setRecipients] = useState<RecipientItem[]>([]);
+  const [recipients, setRecipients] = useState<BookingRecipientItem[]>([]);
   const [nameDraft, setNameDraft] = useState('');
-  const [nameDraftFromCrm, setNameDraftFromCrm] = useState(false);
   const [emailDraft, setEmailDraft] = useState('');
+  const [saveNewContacts, setSaveNewContacts] = useState(true);
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const crmCacheRef = useRef<Map<string, string | null>>(new Map());
+  const qc = useQueryClient();
   const selectedEvent = eventTypes.find((et) => et.id === eventTypeId) ?? eventTypes[0];
   const activeDirectMailbox =
     sendableMailboxes.find((m) => m.id === directMailboxId) ??
@@ -143,113 +138,16 @@ export function SendBookingInviteDialog({
     setCompanySenderPrefix(found.companySenderPrefix ?? DEFAULT_COMPANY_SENDER_PREFIX);
   };
 
-  const lookupCrmName = async (email: string): Promise<string | null> => {
-    const clean = email.trim().toLowerCase();
-    if (!SIMPLE_EMAIL_RE.test(clean)) return null;
-    if (crmCacheRef.current.has(clean)) return crmCacheRef.current.get(clean) ?? null;
-    try {
-      const res = await get<{ email: string; fullName: string | null }>(
-        `/booking/contact-lookup?email=${encodeURIComponent(clean)}`,
-      );
-      const found = res.fullName?.trim() || null;
-      crmCacheRef.current.set(clean, found);
-      return found;
-    } catch {
-      return null;
-    }
-  };
-
-  // Auto-lookup CRM contact full_name as the host types an email address into the draft input.
-  useEffect(() => {
-    const clean = emailDraft.trim().toLowerCase();
-    if (!SIMPLE_EMAIL_RE.test(clean)) return;
-    if (nameDraft.trim() && !nameDraftFromCrm) return;
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void lookupCrmName(clean).then((found) => {
-        if (cancelled) return;
-        if (found) {
-          setNameDraft(found);
-          setNameDraftFromCrm(true);
-        } else if (nameDraftFromCrm) {
-          setNameDraft('');
-          setNameDraftFromCrm(false);
-        }
-      });
-    }, 220);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [emailDraft, nameDraft, nameDraftFromCrm]);
-
   const tzOptions = useMemo(
     () => [...new Set([hostTz, ...COMMON_TIMEZONES])],
     [hostTz],
   );
 
-  const enrichRecipientsFromCrm = (emailsToCheck: string[]) => {
-    for (const addr of emailsToCheck) {
-      void lookupCrmName(addr).then((found) => {
-        if (!found) return;
-        setRecipients((prev) =>
-          prev.map((r) => (r.email === addr && !r.name.trim() ? { ...r, name: found, fromCrm: true } : r)),
-        );
-      });
-    }
-  };
-
-  const commitDraftEntry = (rawEmail = emailDraft, rawName = nameDraft, fromCrm = nameDraftFromCrm) => {
-    const trimmedEmail = rawEmail.trim();
-    if (!trimmedEmail) return;
-    const parsed = parseNamedRecipientString(trimmedEmail);
-    if (!parsed.length) return;
-
-    const cleanDraftName = rawName.trim();
-    const toLookup: string[] = [];
-
-    setRecipients((prev) => {
-      const next = [...prev];
-      for (let i = 0; i < parsed.length; i++) {
-        const item = parsed[i];
-        const effectiveName = item.name || (parsed.length === 1 ? cleanDraftName : '');
-        const idx = next.findIndex((r) => r.email === item.email);
-        if (idx >= 0) {
-          if (!next[idx].name && effectiveName) {
-            next[idx] = { ...next[idx], name: effectiveName, fromCrm: !item.name && fromCrm };
-          }
-        } else if (next.length < 20) {
-          next.push({
-            email: item.email,
-            name: effectiveName,
-            fromCrm: !item.name && Boolean(effectiveName) && fromCrm,
-          });
-          if (!effectiveName) toLookup.push(item.email);
-        }
-      }
-      return next;
-    });
-
-    setEmailDraft('');
-    setNameDraft('');
-    setNameDraftFromCrm(false);
-    if (toLookup.length) enrichRecipientsFromCrm(toLookup);
-  };
-
-  const onEmailKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter' || e.key === ',' || e.key === ';') {
-      e.preventDefault();
-      commitDraftEntry();
-    } else if (e.key === 'Backspace' && !emailDraft && !nameDraft && recipients.length > 0) {
-      setRecipients((prev) => prev.slice(0, -1));
-    }
-  };
-
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
 
-    const merged: RecipientItem[] = [...recipients];
+    const merged: BookingRecipientItem[] = [...recipients];
     if (emailDraft.trim()) {
       const parsed = parseNamedRecipientString(emailDraft.trim());
       if (!parsed.length) {
@@ -312,12 +210,16 @@ export function SendBookingInviteDialog({
           senderMode,
           companySenderPrefix:
             senderMode === 'company' ? companySenderPrefix.trim() || DEFAULT_COMPANY_SENDER_PREFIX : undefined,
+          saveNewContacts,
         });
 
         if (res.failedRecipients.length > 0 && res.sentCount === 0) {
           setError(`Could not deliver calendar invite: ${res.failedRecipients[0].error}`);
           setBusy(false);
           return;
+        }
+        if (saveNewContacts) {
+          void qc.invalidateQueries({ queryKey: ['crm', 'contacts'] });
         }
         const count = res.sentCount;
         onDone(`Calendar invite sent to ${count} recipient${count === 1 ? '' : 's'}`);
@@ -350,12 +252,16 @@ export function SendBookingInviteDialog({
         senderMode,
         companySenderPrefix:
           senderMode === 'company' ? companySenderPrefix.trim() || DEFAULT_COMPANY_SENDER_PREFIX : undefined,
+        saveNewContacts,
       });
 
       if (res.failedRecipients.length > 0 && res.sentCount === 0) {
         setError(`Could not deliver invite email: ${res.failedRecipients[0].error}`);
         setBusy(false);
         return;
+      }
+      if (saveNewContacts) {
+        void qc.invalidateQueries({ queryKey: ['crm', 'contacts'] });
       }
       onDone(`Sent booking link to ${res.sentCount}/${merged.length} recipient${merged.length === 1 ? '' : 's'}`);
     } catch (err) {
@@ -585,91 +491,18 @@ export function SendBookingInviteDialog({
 
         <Field
           label="Recipients"
-          hint='Add a Full Name & Email (or paste "John Doe <john@example.com>, jane@example.com"). Known CRM contacts auto-fill their name for a personal greeting ("Hi John Doe,").'
+          hint='Search saved CRM contacts, click Contacts to multi-select, or type/paste brand-new emails (e.g. "John Doe <john@example.com>"). Each recipient gets their own private To: email.'
         >
-          <div className="space-y-2">
-            {recipients.length > 0 && (
-              <div className="space-y-1.5 rounded-lg border border-border bg-surface-2/40 p-2">
-                {recipients.map((r) => (
-                  <div
-                    key={r.email}
-                    className="flex flex-wrap items-center gap-2 rounded-md border border-border/70 bg-surface px-2.5 py-1.5 text-xs"
-                  >
-                    <input
-                      type="text"
-                      value={r.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setRecipients((prev) =>
-                          prev.map((x) => (x.email === r.email ? { ...x, name: val, fromCrm: false } : x)),
-                        );
-                      }}
-                      placeholder="Full Name (optional)"
-                      aria-label={`Full name for ${r.email}`}
-                      className="min-w-[130px] flex-1 bg-transparent text-[12.5px] font-medium text-fg outline-none placeholder:font-normal placeholder:text-faint"
-                    />
-                    <span className="truncate font-mono text-[11.5px] text-muted">{r.email}</span>
-                    {r.fromCrm && r.name && (
-                      <Badge tone="primary">
-                        <span className="inline-flex items-center gap-0.5">
-                          <Sparkles className="h-2.5 w-2.5" />
-                          CRM
-                        </span>
-                      </Badge>
-                    )}
-                    <button
-                      type="button"
-                      aria-label={`Remove ${r.email}`}
-                      onClick={() => setRecipients((prev) => prev.filter((x) => x.email !== r.email))}
-                      className="rounded p-0.5 text-faint hover:bg-surface-2 hover:text-fg"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="grid gap-2 sm:grid-cols-[1fr_1.35fr_auto]">
-              <div className="relative">
-                <Input
-                  value={nameDraft}
-                  onChange={(e) => {
-                    setNameDraft(e.target.value);
-                    setNameDraftFromCrm(false);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && emailDraft.trim()) {
-                      e.preventDefault();
-                      commitDraftEntry();
-                    }
-                  }}
-                  placeholder="Full Name (e.g. John Doe)"
-                  maxLength={120}
-                />
-                {nameDraftFromCrm && nameDraft && (
-                  <span className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded bg-primary-soft px-1.5 py-0.5 text-[10px] font-medium text-primary-text">
-                    CRM
-                  </span>
-                )}
-              </div>
-              <Input
-                value={emailDraft}
-                onChange={(e) => setEmailDraft(e.target.value)}
-                onKeyDown={onEmailKeyDown}
-                placeholder='john@example.com or "John Doe <john@example.com>"'
-              />
-              <Button
-                type="button"
-                size="sm"
-                icon={<Plus className="h-3.5 w-3.5" />}
-                disabled={!emailDraft.trim() || recipients.length >= 20}
-                onClick={() => commitDraftEntry()}
-              >
-                Add
-              </Button>
-            </div>
-          </div>
+          <BookingRecipientPicker
+            recipients={recipients}
+            onChange={setRecipients}
+            nameDraft={nameDraft}
+            onNameDraftChange={setNameDraft}
+            emailDraft={emailDraft}
+            onEmailDraftChange={setEmailDraft}
+            saveNewContacts={saveNewContacts}
+            onSaveNewContactsChange={setSaveNewContacts}
+          />
         </Field>
 
         {senderMailboxAddress && (

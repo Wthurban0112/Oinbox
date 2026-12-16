@@ -201,6 +201,7 @@ const sendInviteSchema = z.object({
   guestNotes: z.string().max(2000).optional(),
   senderMode: z.enum(['user', 'company']).optional(),
   companySenderPrefix: z.string().trim().max(64).optional(),
+  saveNewContacts: z.boolean().optional(),
 });
 
 bookingRoutes.post('/booking/send-invite', async (c) => {
@@ -226,6 +227,7 @@ const directInviteSchema = z.object({
   notes: z.string().max(2000).optional(),
   senderMode: z.enum(['user', 'company']).optional(),
   companySenderPrefix: z.string().trim().max(64).optional(),
+  saveNewContacts: z.boolean().optional(),
 });
 
 bookingRoutes.post('/bookings/direct-invite', async (c) => {

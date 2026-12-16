@@ -36,6 +36,7 @@ import { formatPersonalGreeting, parseNamedRecipientString, type NamedRecipientI
 import { descriptionHtmlToPlainText } from '../shared/description';
 import { logActivity } from '../../activity/logger';
 import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
+import { saveNewRecipientsToCrm } from '../../crm/service';
 import { createBookingLinkedSignatureRequest } from '../../esign/worker/service';
 import { renderBookingDescriptionEmailHtml, sanitizeBookingDescription } from './description';
 import { ensureBookingsSubdomain } from './cloudflare';
@@ -1180,6 +1181,8 @@ async function createConfirmedBookingInternal(
     customTitle?: string | null;
     customLocation?: string | null;
     customDurationMinutes?: number | null;
+    skipHostEmail?: boolean;
+    skipActivityLog?: boolean;
   },
 ): Promise<{
   booking: BookingConfirmation;
@@ -1466,15 +1469,17 @@ async function createConfirmedBookingInternal(
         return { email: target.address, sent: res.sent, error: res.error };
       }),
     ),
-    sendTransactionalEmail(env, {
-      mailboxId: ev.mailbox_id,
-      from: sender.from,
-      replyTo: sender.replyTo,
-      to: [{ name: ev.host_name, address: ev.mailbox_address }],
-      subject: hostSubject,
-      text: hostText,
-      attachments: [icsAttachment],
-    }),
+    input.skipHostEmail
+      ? Promise.resolve(null)
+      : sendTransactionalEmail(env, {
+          mailboxId: ev.mailbox_id,
+          from: sender.from,
+          replyTo: sender.replyTo,
+          to: [{ name: ev.host_name, address: ev.mailbox_address }],
+          subject: hostSubject,
+          text: hostText,
+          attachments: [icsAttachment],
+        }),
   ]);
 
   const sentCount = guestSendResults.filter((r) => r.sent).length;
@@ -1482,14 +1487,16 @@ async function createConfirmedBookingInternal(
     .filter((r) => !r.sent)
     .map((r) => ({ email: r.email, error: r.error || 'Sending provider rejected or skipped delivery.' }));
 
-  await logActivity(db, {
-    userId: ev.user_id,
-    mailboxId: ev.mailbox_id,
-    eventType: 'booking.created',
-    title: input.isDirectInvite ? `Calendar Invite: ${ev.title} with ${guestName}` : `New Booking: ${ev.title} with ${guestName}`,
-    description: `${friendlyHost} · ${guestEmail}${additionalGuests.length ? ` (+${additionalGuests.length} guest${additionalGuests.length === 1 ? '' : 's'})` : ''}`,
-    actionUrl: '/calendar?tab=bookings',
-  });
+  if (!input.skipActivityLog) {
+    await logActivity(db, {
+      userId: ev.user_id,
+      mailboxId: ev.mailbox_id,
+      eventType: 'booking.created',
+      title: input.isDirectInvite ? `Calendar Invite: ${ev.title} with ${guestName}` : `New Booking: ${ev.title} with ${guestName}`,
+      description: `${friendlyHost} · ${guestEmail}${additionalGuests.length ? ` (+${additionalGuests.length} guest${additionalGuests.length === 1 ? '' : 's'})` : ''}`,
+      actionUrl: '/calendar?tab=bookings',
+    });
+  }
 
   const booking: BookingConfirmation = {
     id,
@@ -1909,6 +1916,7 @@ export async function sendHostBookingInvite(
     guestNotes?: string;
     senderMode?: BookingSenderMode;
     companySenderPrefix?: string;
+    saveNewContacts?: boolean;
     originUrl?: string;
   },
 ): Promise<{
@@ -1950,6 +1958,14 @@ export async function sendHostBookingInvite(
     explicitName: r.name,
     resolvedName: r.name || crmNames.get(r.email) || '',
   }));
+
+  if (input.saveNewContacts) {
+    await saveNewRecipientsToCrm(
+      db,
+      user.id,
+      recipients.map((r) => ({ email: r.email, name: r.explicitName || r.resolvedName })),
+    );
+  }
 
   const username = usernameFromEmail(ev.user_email);
   const bookingUrl = await resolveBookingUrlForEvent(env, ev.mailbox_id, username, ev.slug, settings.appUrl);
@@ -2087,9 +2103,9 @@ function inferDirectLocationType(rawLocation: string): BookingLocationType {
 }
 
 // ── Host Direct Calendar Invite (POST /api/bookings/direct-invite) ───────────────────────────
-// Skips the booking link: inserts a confirmed booking row (blocking public availability slots)
-// and immediately dispatches RFC 5545 METHOD:REQUEST .ics invites with personalized greetings
-// and the chosen Send as User / Send as Company identity.
+// Skips the booking link: creates an individual confirmed booking record + unique cancel_token +
+// private RFC 5545 METHOD:REQUEST .ics invite per recipient, emailing each recipient individually
+// via `To: <recipient_email>` (never exposing other recipients in To/CC/BCC or .ics ATTENDEEs).
 export async function sendDirectCalendarInvite(
   env: Env,
   user: SessionUser,
@@ -2107,6 +2123,7 @@ export async function sendDirectCalendarInvite(
     notes?: string;
     senderMode?: BookingSenderMode;
     companySenderPrefix?: string;
+    saveNewContacts?: boolean;
     originUrl?: string;
   },
 ): Promise<{
@@ -2114,8 +2131,10 @@ export async function sendDirectCalendarInvite(
   totalRecipients: number;
   failedRecipients: Array<{ email: string; error: string }>;
   booking: BookingConfirmation;
+  bookings: BookingConfirmation[];
 }> {
   const db = env.DB;
+  const settings = await loadSettings(db);
   const title = input.title.trim().slice(0, 160);
   if (!title) throw badRequest('Meeting title is required.');
 
@@ -2187,17 +2206,21 @@ export async function sendDirectCalendarInvite(
     resolvedName: r.name || crmNames.get(r.email) || '',
   }));
 
-  const primary = recipients[0];
-  const primaryRecordName =
-    primary.resolvedName || primary.email.split('@')[0]?.replace(/[._-]+/g, ' ') || primary.email;
-  const extraGuests = recipients.slice(1).map((r) => ({
-    email: r.email,
-    name: r.explicitName || undefined,
-  }));
+  if (input.saveNewContacts) {
+    await saveNewRecipientsToCrm(
+      db,
+      user.id,
+      recipients.map((r) => ({ email: r.email, name: r.explicitName || r.resolvedName })),
+    );
+  }
 
   const locationValue = (input.location ?? '').trim().slice(0, 500);
   const locationType = inferDirectLocationType(locationValue);
   const hostDisplayName = (mailboxRow.display_name ?? '').trim() || user.name || mailboxRow.address;
+  const effectiveSenderMode = normalizeSenderMode(input.senderMode ?? linkedEvent?.sender_mode);
+  const effectiveCompanyPrefix = sanitizeCompanySenderPrefix(
+    input.companySenderPrefix ?? linkedEvent?.company_sender_prefix,
+  );
 
   const syntheticEvent: Omit<ResolvedPublicEvent, 'id'> & { id: number | null } = {
     id: null,
@@ -2212,10 +2235,8 @@ export async function sendDirectCalendarInvite(
     is_active: 1,
     attachments_json: '[]',
     linked_signature_template_id: null,
-    sender_mode: normalizeSenderMode(input.senderMode ?? linkedEvent?.sender_mode),
-    company_sender_prefix: sanitizeCompanySenderPrefix(
-      input.companySenderPrefix ?? linkedEvent?.company_sender_prefix,
-    ),
+    sender_mode: effectiveSenderMode,
+    company_sender_prefix: effectiveCompanyPrefix,
     created_at: Date.now(),
     mailbox_address: mailboxRow.address,
     mailbox_display_name: mailboxRow.display_name,
@@ -2225,29 +2246,137 @@ export async function sendDirectCalendarInvite(
     user_email: user.email,
   };
 
-  const { booking, sentCount, failedRecipients } = await createConfirmedBookingInternal(env, syntheticEvent, {
+  // Dispatch an individual booking + private .ics + individual `To:` email for each recipient.
+  const bookings: BookingConfirmation[] = [];
+  let sentCount = 0;
+  const failedRecipients: Array<{ email: string; error: string }> = [];
+
+  for (const recip of recipients) {
+    const recordName =
+      recip.resolvedName || recip.email.split('@')[0]?.replace(/[._-]+/g, ' ') || recip.email;
+    const perRecipient = await createConfirmedBookingInternal(env, syntheticEvent, {
+      startTimeUtc,
+      endTimeUtc,
+      guestName: recordName,
+      primaryGreetingName: recip.explicitName,
+      guestEmail: recip.email,
+      guestTimezone: effectiveTz,
+      guestNotes: input.notes ?? '',
+      additionalGuests: [],
+      senderModeOverride: effectiveSenderMode,
+      companySenderPrefixOverride: effectiveCompanyPrefix,
+      originUrl: input.originUrl,
+      isDirectInvite: true,
+      customTitle: title,
+      customLocation: locationValue,
+      customDurationMinutes: durationMinutes,
+      skipHostEmail: true,
+      skipActivityLog: true,
+    });
+    bookings.push(perRecipient.booking);
+    sentCount += perRecipient.sentCount;
+    failedRecipients.push(...perRecipient.failedRecipients);
+  }
+
+  // Send a single summary calendar copy (.ics) to the host mailbox and log one activity item.
+  const primaryBooking = bookings[0];
+  const brand = await resolveDomainBrandForMailbox(db, mailboxRow.id, {
+    appUrl: settings.appUrl,
+    originUrl: input.originUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
+  const sender = resolveBookingSenderIdentity({
+    senderMode: effectiveSenderMode,
+    companySenderPrefix: effectiveCompanyPrefix,
+    hostName: hostDisplayName,
+    mailboxAddress: mailboxRow.address,
+    mailboxBrandLabel: mailboxRow.brand_label,
+    brandCompanyName: brand.companyName,
+    brandHasCustomBrand: brand.hasCustomBrand,
+  });
+  const friendlyHost = formatFriendlyRange(startTimeUtc, endTimeUtc, avail.timezone);
+  const locationDisplay = formatLocationDisplay(locationType, locationValue);
+  const notesClean = (input.notes ?? '').trim().slice(0, 2000);
+  const recipientSummary = recipients
+    .map((r) => (r.resolvedName ? `${r.resolvedName} <${r.email}>` : r.email))
+    .join(', ');
+
+  const hostIcs = buildIcsInvite({
+    uid: bookingUid(primaryBooking.id, mailboxRow.address),
+    method: 'REQUEST',
+    sequence: 0,
     startTimeUtc,
     endTimeUtc,
-    guestName: primaryRecordName,
-    primaryGreetingName: primary.explicitName,
-    guestEmail: primary.email,
-    guestTimezone: effectiveTz,
-    guestNotes: input.notes ?? '',
-    additionalGuests: extraGuests,
-    senderModeOverride: input.senderMode,
-    companySenderPrefixOverride: input.companySenderPrefix,
-    originUrl: input.originUrl,
-    isDirectInvite: true,
-    customTitle: title,
-    customLocation: locationValue,
-    customDurationMinutes: durationMinutes,
+    summary: title,
+    description: [
+      `Event: ${title}`,
+      `Host: ${hostDisplayName} <${mailboxRow.address}>`,
+      `Recipients: ${recipientSummary}`,
+      `Location: ${locationDisplay}`,
+      notesClean ? `Notes: ${notesClean}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    location: locationDisplay,
+    organizerName: sender.organizerName,
+    organizerEmail: sender.organizerEmail,
+    attendeeName: hostDisplayName,
+    attendeeEmail: mailboxRow.address,
+    additionalAttendees: [],
+  });
+
+  const hostSubject =
+    recipients.length === 1
+      ? `Calendar Invite Sent: ${title} with ${primaryBooking.guestName}`
+      : `Calendar Invite Sent: ${title} (${recipients.length} recipients)`;
+  const hostText = [
+    `Calendar invite sent: ${title}`,
+    '',
+    `Recipients (${recipients.length}): ${recipientSummary}`,
+    `When: ${friendlyHost}`,
+    `Where: ${locationDisplay}`,
+    notesClean ? `Notes: ${notesClean}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  await sendTransactionalEmail(env, {
+    mailboxId: mailboxRow.id,
+    from: sender.from,
+    replyTo: sender.replyTo,
+    to: [{ name: hostDisplayName, address: mailboxRow.address }],
+    subject: hostSubject,
+    text: hostText,
+    attachments: [
+      {
+        filename: 'invite.ics',
+        contentType: 'text/calendar; charset=utf-8; method=REQUEST',
+        content: new Uint8Array(Buffer.from(hostIcs, 'utf8')),
+      },
+    ],
+  });
+
+  await logActivity(db, {
+    userId: user.id,
+    mailboxId: mailboxRow.id,
+    eventType: 'booking.created',
+    title:
+      recipients.length === 1
+        ? `Calendar Invite: ${title} with ${primaryBooking.guestName}`
+        : `Calendar Invite: ${title} (${recipients.length} recipients)`,
+    description: `${friendlyHost} · ${recipients
+      .slice(0, 3)
+      .map((r) => r.email)
+      .join(', ')}${recipients.length > 3 ? '…' : ''}`,
+    actionUrl: '/calendar?tab=bookings',
   });
 
   return {
     sentCount,
     totalRecipients: recipients.length,
     failedRecipients,
-    booking,
+    booking: primaryBooking,
+    bookings,
   };
 }
 

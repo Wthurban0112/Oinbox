@@ -9,6 +9,7 @@ import type {
   CrmBookingItem,
   CrmContact,
   CrmContactProfile,
+  CrmContactSummary,
   CrmDocumentItem,
   CrmThreadItem,
 } from './types';
@@ -158,6 +159,116 @@ export async function upsertCrmContact(
     privateNotes: privateNotes ?? '',
     updatedAt: now,
   };
+}
+
+export async function listCrmContacts(
+  db: D1Database,
+  user: SessionUser,
+  opts: { query?: string; limit?: number } = {},
+): Promise<CrmContactSummary[]> {
+  const uid = String(user.id);
+  const q = (opts.query ?? '').trim().toLowerCase();
+  const limit = Math.min(Math.max(Math.round(opts.limit ?? 25), 1), 100);
+
+  let rows: CrmContactRow[];
+  if (q) {
+    const like = `%${q.replace(/[%_]/g, '')}%`;
+    rows = await all<CrmContactRow>(
+      db,
+      `SELECT id, user_id, email, full_name, company, phone, tags, private_notes, updated_at
+         FROM crm_contacts
+        WHERE user_id = ?
+          AND (
+            LOWER(email) LIKE ?
+            OR LOWER(COALESCE(full_name, '')) LIKE ?
+            OR LOWER(COALESCE(company, '')) LIKE ?
+            OR LOWER(COALESCE(tags, '')) LIKE ?
+          )
+        ORDER BY updated_at DESC, LOWER(COALESCE(NULLIF(full_name, ''), email)) ASC
+        LIMIT ?`,
+      uid,
+      like,
+      like,
+      like,
+      like,
+      limit,
+    );
+  } else {
+    rows = await all<CrmContactRow>(
+      db,
+      `SELECT id, user_id, email, full_name, company, phone, tags, private_notes, updated_at
+         FROM crm_contacts
+        WHERE user_id = ?
+        ORDER BY updated_at DESC, LOWER(COALESCE(NULLIF(full_name, ''), email)) ASC
+        LIMIT ?`,
+      uid,
+      limit,
+    );
+  }
+
+  return rows.map((row) => ({
+    id: row.id,
+    email: row.email,
+    fullName: row.full_name ?? '',
+    full_name: row.full_name ?? '',
+    company: row.company ?? '',
+    phone: row.phone ?? '',
+    tags: parseTags(row.tags),
+    updatedAt: row.updated_at,
+  }));
+}
+
+// Saves brand-new recipients into crm_contacts for the authenticated user without overwriting
+// existing contact metadata (fills full_name only if an existing record had none).
+export async function saveNewRecipientsToCrm(
+  db: D1Database,
+  userId: number,
+  recipients: Array<{ email: string; name?: string }>,
+): Promise<number> {
+  if (!recipients.length) return 0;
+  const uid = String(userId);
+  const now = new Date().toISOString();
+  let savedCount = 0;
+
+  for (const r of recipients) {
+    const email = normalizeAddress(r.email.trim());
+    if (!email || !isValidAddress(email)) continue;
+    const cleanName = (r.name ?? '').trim().slice(0, 120) || null;
+    try {
+      const existing = await first<{ id: string; full_name: string | null }>(
+        db,
+        'SELECT id, full_name FROM crm_contacts WHERE user_id = ? AND email = ?',
+        uid,
+        email,
+      );
+      if (!existing) {
+        await run(
+          db,
+          `INSERT INTO crm_contacts (id, user_id, email, full_name, company, phone, tags, private_notes, updated_at)
+           VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, ?)
+           ON CONFLICT (user_id, email) DO NOTHING`,
+          crypto.randomUUID(),
+          uid,
+          email,
+          cleanName,
+          now,
+        );
+        savedCount++;
+      } else if (!existing.full_name && cleanName) {
+        await run(
+          db,
+          'UPDATE crm_contacts SET full_name = ?, updated_at = ? WHERE id = ? AND user_id = ?',
+          cleanName,
+          now,
+          existing.id,
+          uid,
+        );
+      }
+    } catch {
+      // Never break primary booking/invite delivery if CRM save fails.
+    }
+  }
+  return savedCount;
 }
 
 export async function getCrmContactProfile(
