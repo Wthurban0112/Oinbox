@@ -4,6 +4,7 @@
 // white-labeled per domain.
 import { Buffer } from 'node:buffer';
 import { all, first, run } from '../worker/db/db';
+import { resolveDefaultAppName } from '../worker/db/settings';
 import type { SessionUser } from '../worker/types';
 import { badRequest, forbidden, notFound } from '../worker/lib/errors';
 import { ensureBrandingTables } from './schema';
@@ -300,7 +301,7 @@ export async function resolveDomainBrandForMailbox(
   opts?: { appUrl?: string | null; originUrl?: string | null; fallbackInstanceName?: string },
 ): Promise<ResolvedDomainBrand> {
   await ensureBrandingTables(db);
-  const fallbackName = opts?.fallbackInstanceName?.trim() || 'OpenInbox';
+  const fallbackName = opts?.fallbackInstanceName?.trim() || resolveDefaultAppName();
   const row = await first<MailboxBrandJoinedRow>(
     db,
     `SELECT m.domain_id, d.name AS domain_name, d.app_hostname, m.brand_label,

@@ -3,6 +3,7 @@ import { NavLink, Outlet, useNavigate } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { Calendar, Command, FileSignature, Inbox, Keyboard, LayoutGrid, LogOut, Monitor, Moon, Settings, Sun, UserRound } from 'lucide-react';
 import { useSession } from '../../lib/session';
+import { resolveBrandName } from '../../lib/brand';
 import { errorText, post } from '../../lib/api';
 import type { Session } from '../../lib/types';
 import { useTheme, type Theme } from '../../lib/theme';
@@ -17,6 +18,7 @@ const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigat
 
 export function AppShell() {
   const { data: session } = useSession();
+  const brandName = resolveBrandName(session?.instanceName);
   const user = session?.user;
   const [theme, setTheme] = useTheme();
   const qc = useQueryClient();
@@ -82,8 +84,8 @@ export function AppShell() {
     <div className="flex h-full flex-col">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-bg pr-3 pl-3.5 sm:gap-5">
         <NavLink to="/" className="flex items-center gap-[9px] md:w-[230px]">
-          <LogoMark size={22} />
-          <span className="hidden truncate text-sm font-semibold tracking-[-0.01em] md:inline">{session?.instanceName ?? 'OpenInbox'}</span>
+          <LogoMark size={22} name={brandName} />
+          <span className="hidden truncate text-sm font-semibold tracking-[-0.01em] md:inline">{brandName}</span>
         </NavLink>
         <nav className="flex items-center gap-0.5">
           {nav('/mail', 'Mail', Inbox)}
@@ -138,7 +140,7 @@ export function AppShell() {
           <MenuItem icon={<LogOut />} onClick={signOut}>
             Sign out
           </MenuItem>
-          <div className="px-2 pt-1.5 pb-1 text-[11px] text-faint">OpenInbox {session?.version}</div>
+          <div className="px-2 pt-1.5 pb-1 text-[11px] text-faint">{brandName} {session?.version}</div>
         </Menu>
       </header>
       <main className="min-h-0 flex-1">

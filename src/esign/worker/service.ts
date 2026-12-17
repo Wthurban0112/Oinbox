@@ -1446,7 +1446,7 @@ export async function completePublicSigning(
   auditLog.push({
     event: 'completed',
     timestampUtc: new Date(completedAt).toISOString(),
-    actorName: brand.hasCustomBrand ? `${brand.companyName} E-Sign` : 'OpenInbox Contracts & E-Sign',
+    actorName: brand.hasCustomBrand ? `${brand.companyName} E-Sign` : `${settings.instanceName} Contracts & E-Sign`,
     actorEmail: req.mailbox_address,
     ipAddress: input.ipAddress,
     userAgent: input.userAgent.slice(0, 300),

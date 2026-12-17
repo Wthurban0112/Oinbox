@@ -73,7 +73,7 @@ export default function PublicBookingDirectoryPage({ domain }: { domain: string 
             {dir.brandLogoUrl ? (
               <img src={dir.brandLogoUrl} alt={displayBrand} className="h-9 max-w-[180px] w-auto shrink-0 rounded object-contain" />
             ) : (
-              <LogoMark size={24} />
+              <LogoMark size={24} name={displayBrand} />
             )}
             <span className="truncate text-base">{displayBrand}</span>
           </div>

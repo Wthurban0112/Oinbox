@@ -1,6 +1,7 @@
 import { NavLink, Navigate, Outlet, Route, Routes } from 'react-router';
 import { Activity, Globe, Inbox, LayoutGrid, Plug, Settings, UsersRound, Waypoints } from 'lucide-react';
 import { useSession } from '../../lib/session';
+import { resolveBrandName } from '../../lib/brand';
 import { cn } from '../../lib/utils';
 import { useOverview } from './data';
 import { OverviewPage } from './OverviewPage';
@@ -59,7 +60,7 @@ function AdminLayout() {
             </span>
           )}
           <span className="truncate">
-            OpenInbox {session?.version} · {location.host}
+            {resolveBrandName(session?.instanceName)} {session?.version} · {location.host}
           </span>
         </div>
       </aside>

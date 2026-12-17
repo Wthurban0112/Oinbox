@@ -277,7 +277,7 @@ export default function PublicSignPage() {
             {doc.brandLogoUrl ? (
               <img src={doc.brandLogoUrl} alt={displayBrand} className="h-8 max-w-[160px] w-auto shrink-0 rounded object-contain" />
             ) : (
-              <LogoMark size={22} />
+              <LogoMark size={22} name={displayBrand} />
             )}
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold">{doc.templateTitle}</div>

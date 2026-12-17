@@ -5,6 +5,11 @@ import tailwindcss from '@tailwindcss/vite';
 import { cloudflare } from '@cloudflare/vite-plugin';
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string };
+const appName = (process.env.VITE_APP_NAME || process.env.APP_NAME || 'Agentic').trim() || 'Agentic';
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
 // End-to-end tests run the dev server on their own local database, with every external API
 // pointed at the mock server (test/mock/server.ts). .dev.vars, when present, takes precedence.
@@ -22,6 +27,12 @@ const e2eVars = {
 
 export default defineConfig({
   plugins: [
+    {
+      name: 'html-app-name',
+      transformIndexHtml(html) {
+        return html.replace(/%APP_NAME%/g, escapeHtml(appName));
+      },
+    },
     react(),
     tailwindcss(),
     cloudflare(e2e ? { persistState: { path: '.wrangler/e2e-state' }, config: { vars: e2eVars } } : {}),
@@ -29,6 +40,7 @@ export default defineConfig({
   publicDir: 'src/web/public',
   define: {
     __APP_VERSION__: JSON.stringify(version),
+    __APP_NAME__: JSON.stringify(appName),
   },
   build: {
     assetsDir: 'oi-assets',

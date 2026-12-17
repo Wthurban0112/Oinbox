@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { post, errorText } from '../../lib/api';
+import { resolveBrandName } from '../../lib/brand';
 import { useRefreshSession, useSession } from '../../lib/session';
 import { Button } from '../../components/ui/button';
 import { Field, Input, PasswordInput } from '../../components/ui/form';
@@ -9,6 +10,7 @@ import { AuthLayout } from './AuthLayout';
 
 export function LoginPage() {
   const { data: session } = useSession();
+  const brandName = resolveBrandName(session?.instanceName);
   const refresh = useRefreshSession();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -16,6 +18,10 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    document.title = `Sign in · ${brandName}`;
+  }, [brandName]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -34,7 +40,7 @@ export function LoginPage() {
   };
 
   return (
-    <AuthLayout title={`Sign in to ${session?.instanceName ?? 'OpenInbox'}`} footer={<Link to="/recover" className="hover:text-fg">Owner locked out?</Link>}>
+    <AuthLayout title={`Sign in to ${brandName}`} footer={<Link to="/recover" className="hover:text-fg">Owner locked out?</Link>}>
       <form onSubmit={submit} className="space-y-4">
         {error && <Alert tone="danger">{error}</Alert>}
         <Field label="Email" id="email">

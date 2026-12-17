@@ -1,6 +1,6 @@
 {
-  "name": "OpenInbox",
-  "short_name": "OpenInbox",
+  "name": "Agentic",
+  "short_name": "Agentic",
   "description": "Your own email, on your own domains.",
   "start_url": "/mail",
   "scope": "/",

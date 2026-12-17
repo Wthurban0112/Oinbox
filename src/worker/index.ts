@@ -6,16 +6,19 @@ import { handleEmail } from './services/inbound';
 import { handleScheduled } from './cron';
 import { logError } from './lib/log';
 import { ensureMigrated } from './db/migrate';
+import { setConfiguredAppName } from './db/settings';
 import { handleBookingsSubdomainRequest } from '../booking/worker/subdomain';
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    setConfiguredAppName(env.APP_NAME);
     const subRes = await handleBookingsSubdomainRequest(request, env);
     if (subRes) return subRes;
     return app.fetch(request, env, ctx);
   },
 
   async email(message, env, ctx) {
+    setConfiguredAppName(env.APP_NAME);
     try {
       await ensureMigrated(env.DB);
       await handleEmail(message, env, ctx);
@@ -28,6 +31,7 @@ export default {
   },
 
   async scheduled(controller, env, ctx) {
+    setConfiguredAppName(env.APP_NAME);
     ctx.waitUntil(ensureMigrated(env.DB).then(() => handleScheduled(controller, env)));
   },
 } satisfies ExportedHandler<Env>;

@@ -3,6 +3,7 @@
 import { Buffer } from 'node:buffer';
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { sha256Hex } from '../../worker/lib/crypto';
+import { resolveDefaultAppName } from '../../worker/db/settings';
 import type { AuditLogEntry, FieldSubmissionValue, SignatureField, SignerRole } from '../shared/types';
 
 // Standard WinAnsi fonts reject codepoints outside Windows-1252; normalize safely.
@@ -95,9 +96,10 @@ export async function generateStarterNdaPdf(input: {
   const doc = await PDFDocument.create();
   const title = input.title?.trim() || 'Mutual Non-Disclosure Agreement';
   const brandLabel = input.brandName?.trim() || '';
+  const defaultBrand = resolveDefaultAppName();
   doc.setTitle(pdfSafeText(title));
-  doc.setCreator(pdfSafeText(brandLabel ? `${brandLabel} Contracts & E-Sign` : 'OpenInbox Contracts & E-Sign'));
-  doc.setProducer(pdfSafeText(brandLabel ? `${brandLabel} (pdf-lib)` : 'OpenInbox (pdf-lib)'));
+  doc.setCreator(pdfSafeText(`${brandLabel || defaultBrand} Contracts & E-Sign`));
+  doc.setProducer(pdfSafeText(`${brandLabel || defaultBrand} (pdf-lib)`));
 
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -157,7 +159,7 @@ export async function generateStarterNdaPdf(input: {
   });
 
   const law = input.governingLaw?.trim() || 'State of Delaware, USA';
-  const esignPlatform = brandLabel || 'OpenInbox';
+  const esignPlatform = brandLabel || defaultBrand;
   let y = pageHeight - 98;
   const sections: Array<[string, string]> = [
     [
@@ -599,7 +601,7 @@ export async function sealPdfWithFieldsAndCertificate(
     pdfSafeText(
       certBrandName
         ? `Final sealed PDF SHA-256 is recorded by ${certBrandName} and delivered in all completion emails.`
-        : 'Final sealed PDF SHA-256 is recorded in OpenInbox D1 and delivered in all completion emails.',
+        : `Final sealed PDF SHA-256 is recorded by ${resolveDefaultAppName()} and delivered in all completion emails.`,
     ),
     {
       x: margin + 10,

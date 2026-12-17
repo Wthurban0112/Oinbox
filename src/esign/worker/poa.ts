@@ -2,6 +2,7 @@
 // Produces a clean, branded PDF and returns pre-mapped normalized SignatureField coordinates
 // matching every printed form box so templates can be sent immediately without manual placement.
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { resolveDefaultAppName } from '../../worker/db/settings';
 import type { SignatureField, SignatureFieldType, SignerRole } from '../shared/types';
 import { drawWrapped, embedBrandLogo, pdfSafeText } from './pdf';
 
@@ -25,12 +26,13 @@ export async function generateStarterPoaPdf(
   const doc = await PDFDocument.create();
   const title = input.title?.trim() || 'Limited Business Power of Attorney';
   const brandLabel = input.brandName?.trim() || '';
+  const defaultBrand = resolveDefaultAppName();
   const law = input.governingLaw?.trim() || 'State of Delaware, USA';
-  const esignPlatform = brandLabel || 'OpenInbox';
+  const esignPlatform = brandLabel || defaultBrand;
 
   doc.setTitle(pdfSafeText(title));
-  doc.setCreator(pdfSafeText(brandLabel ? `${brandLabel} Contracts & E-Sign` : 'OpenInbox Contracts & E-Sign'));
-  doc.setProducer(pdfSafeText(brandLabel ? `${brandLabel} (pdf-lib)` : 'OpenInbox (pdf-lib)'));
+  doc.setCreator(pdfSafeText(`${esignPlatform} Contracts & E-Sign`));
+  doc.setProducer(pdfSafeText(`${esignPlatform} (pdf-lib)`));
 
   const fontRegular = await doc.embedFont(StandardFonts.Helvetica);
   const fontBold = await doc.embedFont(StandardFonts.HelveticaBold);

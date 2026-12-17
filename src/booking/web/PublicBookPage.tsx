@@ -288,7 +288,7 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
             {info.brandLogoUrl ? (
               <img src={info.brandLogoUrl} alt={displayBrand} className="h-8 max-w-[180px] w-auto shrink-0 rounded object-contain" />
             ) : (
-              <LogoMark size={22} />
+              <LogoMark size={22} name={displayBrand} />
             )}
             <span className="truncate">{displayBrand}</span>
           </div>
