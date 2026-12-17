@@ -393,4 +393,159 @@ describe('Direct Calendar Invite & Individual To: Dispatch + CRM Contact Picker'
     const noSaveSearch = await admin.get('/api/crm/contacts?q=nosave%40temp.test');
     expect(noSaveSearch.contacts).toHaveLength(0);
   });
+
+  it('tracks booking links and direct calendar invites in booking_invite_logs, surfaces them in CRM 360° Sent Invites, supports one-click Resend, and isolates by user_id', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    const [box] = await admin.get('/api/mailboxes');
+    await ensureBookingTables(env.DB);
+    await ensureCrmTables(env.DB);
+
+    await env.DB.prepare('UPDATE mailboxes SET display_name = ?, brand_label = ? WHERE id = ?')
+      .bind('Frank Powell', 'Civil Construction', box.id)
+      .run();
+
+    const bob = await createMember(admin, 'bob-invites@example.com');
+    const anon = new Client();
+    await anon.init();
+
+    // Create Event Type
+    const et = await admin.post('/api/booking/event-types', {
+      mailboxId: box.id,
+      slug: '10-min-intro',
+      title: '10-Min Intro Call',
+      durationMinutes: 10,
+      locationType: 'custom_link',
+      locationValue: 'https://meet.example.com/10min',
+      senderMode: 'company',
+      companySenderPrefix: 'booking+invite',
+    });
+
+    // 1. Send a Booking Link invite to Juan Moraga
+    await admin.post('/api/booking/send-invite', {
+      eventTypeId: et.id,
+      mode: 'send_link',
+      recipients: [{ email: 'juan@moraga.test', name: 'Juan Moraga' }],
+      message: 'Pick any slot that works for your crew.',
+      senderMode: 'company',
+      companySenderPrefix: 'booking+invite',
+      saveNewContacts: true,
+    });
+
+    // 2. Send a Direct Calendar Invite to Juan Moraga
+    const dateStr = nextWeekdayDate(6);
+    await admin.post('/api/bookings/direct-invite', {
+      mailboxId: box.id,
+      title: 'Site Kickoff Walk-Through',
+      date: dateStr,
+      startTime: '14:00',
+      timezone: 'UTC',
+      durationMinutes: 30,
+      location: 'https://meet.example.com/kickoff',
+      recipients: [{ email: 'juan@moraga.test', name: 'Juan Moraga' }],
+      notes: 'Bring updated blueprints.',
+      senderMode: 'company',
+      companySenderPrefix: 'booking+invite',
+    });
+
+    // Verify CRM 360° profile returns BOTH invites under history.sentInvites
+    const crmProfile = await admin.get('/api/crm/contact?email=juan%40moraga.test');
+    const sentInvites = crmProfile.history.sentInvites as Array<{
+      id: string;
+      inviteType: 'booking_link' | 'direct_invite';
+      eventTitle: string;
+      senderMode: 'user' | 'company';
+      sentCount: number;
+      meetingStartUtc: string | null;
+      bookingId: number | null;
+    }>;
+    expect(sentInvites).toHaveLength(2);
+    const linkInvite = sentInvites.find((i) => i.inviteType === 'booking_link');
+    const directInvite = sentInvites.find((i) => i.inviteType === 'direct_invite');
+    expect(linkInvite).toBeTruthy();
+    expect(linkInvite!.eventTitle).toBe('10-Min Intro Call');
+    expect(linkInvite!.senderMode).toBe('company');
+    expect(linkInvite!.sentCount).toBe(1);
+
+    expect(directInvite).toBeTruthy();
+    expect(directInvite!.eventTitle).toBe('Site Kickoff Walk-Through');
+    expect(directInvite!.senderMode).toBe('company');
+    expect(directInvite!.sentCount).toBe(1);
+    expect(directInvite!.meetingStartUtc).toBeTruthy();
+    expect(directInvite!.bookingId).toBeGreaterThan(0);
+
+    // Multi-tenant security: anonymous gets 401; Bob sees 0 invites and cannot resend Admin's invite (404)
+    expect(await anon.status('POST', `/api/bookings/invites/${linkInvite!.id}/resend`)).toBe(401);
+    const bobProfile = await bob.get('/api/crm/contact?email=juan%40moraga.test');
+    expect(bobProfile.history.sentInvites).toHaveLength(0);
+    expect(await bob.status('POST', `/api/bookings/invites/${linkInvite!.id}/resend`)).toBe(404);
+    expect(await bob.status('POST', `/api/bookings/invites/${directInvite!.id}/resend`)).toBe(404);
+
+    // 3. One-click Resend of Booking Link invite
+    const sentEmails = fakes.state.resend.emails as Array<{
+      from: string;
+      to: string[];
+      cc?: string[];
+      bcc?: string[];
+      subject: string;
+      text: string;
+      attachments?: Array<{ filename: string; content: string }>;
+    }>;
+    const beforeLinkResend = sentEmails.length;
+    const linkResendRes = await admin.post(`/api/bookings/invites/${linkInvite!.id}/resend`);
+    expect(linkResendRes.ok).toBe(true);
+    expect(linkResendRes.invite.sentCount).toBe(2);
+
+    const resentLinkEmails = sentEmails.slice(beforeLinkResend);
+    expect(resentLinkEmails).toHaveLength(1);
+    expect(resentLinkEmails[0].to).toEqual(['Juan Moraga <juan@moraga.test>']);
+    expect(resentLinkEmails[0].cc ?? []).toHaveLength(0);
+    expect(resentLinkEmails[0].bcc ?? []).toHaveLength(0);
+    expect(resentLinkEmails[0].from).toContain('Civil Construction');
+    expect(resentLinkEmails[0].from).toContain('booking+invite@');
+    expect(resentLinkEmails[0].text).toContain('Hi Juan Moraga,');
+    expect(resentLinkEmails[0].text).toContain('10-Min Intro Call');
+    expect(resentLinkEmails[0].text).toContain('Pick any slot that works for your crew.');
+
+    // 4. One-click Resend of Direct Calendar Invite (.ics)
+    const beforeDirectResend = sentEmails.length;
+    const directResendRes = await admin.post(`/api/bookings/invites/${directInvite!.id}/resend`);
+    expect(directResendRes.ok).toBe(true);
+    expect(directResendRes.invite.sentCount).toBe(2);
+
+    const resentDirectEmails = sentEmails.slice(beforeDirectResend);
+    expect(resentDirectEmails).toHaveLength(1);
+    expect(resentDirectEmails[0].to).toEqual(['Juan Moraga <juan@moraga.test>']);
+    expect(resentDirectEmails[0].cc ?? []).toHaveLength(0);
+    expect(resentDirectEmails[0].bcc ?? []).toHaveLength(0);
+    expect(resentDirectEmails[0].from).toContain('Civil Construction');
+    expect(resentDirectEmails[0].text).toContain('Hi Juan Moraga,');
+    expect(resentDirectEmails[0].text).toContain('Site Kickoff Walk-Through');
+    expect(resentDirectEmails[0].text).toContain('Bring updated blueprints.');
+    const resentIcsAtt = resentDirectEmails[0].attachments?.find((a) => a.filename === 'invite.ics');
+    expect(resentIcsAtt).toBeTruthy();
+    const resentIcsText = Buffer.from(resentIcsAtt!.content, 'base64')
+      .toString('utf8')
+      .replace(/\r?\n[ \t]/g, '');
+    expect(resentIcsText).toContain('METHOD:REQUEST');
+    expect(resentIcsText).toContain('SUMMARY:Site Kickoff Walk-Through');
+    expect(resentIcsText).toContain('mailto:juan@moraga.test');
+
+    // Confirm CRM profile now reflects sentCount = 2 for both invites & activity_logs recorded resends
+    const updatedProfile = await admin.get('/api/crm/contact?email=juan%40moraga.test');
+    const updatedInvites = updatedProfile.history.sentInvites as Array<{ id: string; sentCount: number }>;
+    expect(updatedInvites.find((i) => i.id === linkInvite!.id)?.sentCount).toBe(2);
+    expect(updatedInvites.find((i) => i.id === directInvite!.id)?.sentCount).toBe(2);
+
+    const activity = await admin.get('/api/activity');
+    expect(
+      (activity.items as Array<{ title: string }>).some((item) => item.title.includes('Invite Resent: 10-Min Intro Call')),
+    ).toBe(true);
+    expect(
+      (activity.items as Array<{ title: string }>).some((item) =>
+        item.title.includes('Invite Resent: Site Kickoff Walk-Through'),
+      ),
+    ).toBe(true);
+  });
 });

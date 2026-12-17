@@ -48,6 +48,23 @@ export interface CrmDocumentItem {
   completedAt: number | null;
 }
 
+export interface CrmSentInviteItem {
+  id: string;
+  mailboxId: number;
+  recipientEmail: string;
+  recipientName: string;
+  inviteType: 'booking_link' | 'direct_invite';
+  eventTitle: string;
+  eventTypeId: number | null;
+  bookingId: number | null;
+  senderMode: 'user' | 'company';
+  meetingStartUtc: string | null;
+  meetingEndUtc: string | null;
+  locationValue: string;
+  sentCount: number;
+  lastSentAt: string;
+}
+
 export interface CrmContactProfile {
   contact: CrmContact;
   history: {
@@ -55,5 +72,6 @@ export interface CrmContactProfile {
     threads: CrmThreadItem[];
     bookings: CrmBookingItem[];
     documents: CrmDocumentItem[];
+    sentInvites: CrmSentInviteItem[];
   };
 }

@@ -53,6 +53,8 @@ export function SendBookingInviteDialog({
   eventTypes,
   mailboxes = [],
   initialEventTypeId,
+  initialMailboxId,
+  initialRecipients,
   initialMode,
   defaultTimezone,
   onClose,
@@ -61,13 +63,23 @@ export function SendBookingInviteDialog({
   eventTypes: BookingEventType[];
   mailboxes?: Mailbox[];
   initialEventTypeId?: number;
+  initialMailboxId?: number;
+  initialRecipients?: BookingRecipientItem[];
   initialMode?: 'send_link' | 'direct_invite';
   defaultTimezone?: string;
   onClose: () => void;
   onDone: (summary: string) => void;
 }) {
   const sendableMailboxes = useMemo(() => mailboxes.filter((m) => m.canSend), [mailboxes]);
-  const initialEvent = eventTypes.find((et) => et.id === initialEventTypeId) ?? eventTypes[0];
+  const initialEvent =
+    eventTypes.find((et) => et.id === initialEventTypeId) ??
+    (initialMailboxId ? eventTypes.find((et) => et.mailboxId === initialMailboxId) : undefined) ??
+    eventTypes[0];
+  const preferredDirectMailboxId =
+    (initialMailboxId && sendableMailboxes.some((m) => m.id === initialMailboxId) ? initialMailboxId : undefined) ??
+    initialEvent?.mailboxId ??
+    sendableMailboxes[0]?.id ??
+    0;
 
   const [mode, setMode] = useState<'send_link' | 'direct_invite'>(
     initialMode ?? (eventTypes.length > 0 ? 'send_link' : 'direct_invite'),
@@ -78,9 +90,7 @@ export function SendBookingInviteDialog({
 
   // Tab 2 (Direct Calendar Invite) fields
   const [quickFillEventId, setQuickFillEventId] = useState<string>(initialEventTypeId ? String(initialEventTypeId) : '');
-  const [directMailboxId, setDirectMailboxId] = useState<number>(
-    initialEvent?.mailboxId ?? sendableMailboxes[0]?.id ?? 0,
-  );
+  const [directMailboxId, setDirectMailboxId] = useState<number>(preferredDirectMailboxId);
   const [meetingTitle, setMeetingTitle] = useState<string>(initialEventTypeId && initialEvent ? initialEvent.title : '');
   const initialDuration = initialEventTypeId && initialEvent ? initialEvent.durationMinutes : 30;
   const [durationMinutes, setDurationMinutes] = useState<number>(initialDuration);
@@ -100,7 +110,7 @@ export function SendBookingInviteDialog({
   const [companySenderPrefix, setCompanySenderPrefix] = useState<string>(
     initialEvent?.companySenderPrefix ?? DEFAULT_COMPANY_SENDER_PREFIX,
   );
-  const [recipients, setRecipients] = useState<BookingRecipientItem[]>([]);
+  const [recipients, setRecipients] = useState<BookingRecipientItem[]>(() => initialRecipients ?? []);
   const [nameDraft, setNameDraft] = useState('');
   const [emailDraft, setEmailDraft] = useState('');
   const [saveNewContacts, setSaveNewContacts] = useState(true);
@@ -218,6 +228,7 @@ export function SendBookingInviteDialog({
           setBusy(false);
           return;
         }
+        void qc.invalidateQueries({ queryKey: ['crm', 'contact'] });
         if (saveNewContacts) {
           void qc.invalidateQueries({ queryKey: ['crm', 'contacts'] });
         }
@@ -260,6 +271,7 @@ export function SendBookingInviteDialog({
         setBusy(false);
         return;
       }
+      void qc.invalidateQueries({ queryKey: ['crm', 'contact'] });
       if (saveNewContacts) {
         void qc.invalidateQueries({ queryKey: ['crm', 'contacts'] });
       }

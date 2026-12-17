@@ -28,6 +28,7 @@ import {
   listHostBookings,
   lookupCrmContactNameForUser,
   removeEventTypeAttachment,
+  resendBookingInvite,
   saveUserAvailability,
   sendDirectCalendarInvite,
   sendHostBookingInvite,
@@ -246,6 +247,18 @@ bookingRoutes.post('/booking/direct-invite', async (c) => {
     originUrl: new URL(c.req.url).origin,
   });
   return c.json(res, 201);
+});
+
+bookingRoutes.post('/bookings/invites/:id/resend', async (c) => {
+  const id = (c.req.param('id') ?? '').trim();
+  if (!id) throw badRequest('Missing invite ID.');
+  return c.json(await resendBookingInvite(c.env, currentUser(c), id, new URL(c.req.url).origin));
+});
+
+bookingRoutes.post('/booking/invites/:id/resend', async (c) => {
+  const id = (c.req.param('id') ?? '').trim();
+  if (!id) throw badRequest('Missing invite ID.');
+  return c.json(await resendBookingInvite(c.env, currentUser(c), id, new URL(c.req.url).origin));
 });
 
 bookingRoutes.post('/booking/bookings/:id/cancel', async (c) => {

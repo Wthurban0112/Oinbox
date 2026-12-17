@@ -2004,6 +2004,29 @@ export async function sendHostBookingInvite(
       originUrl: input.originUrl,
     });
 
+    const failedSet = new Set(failedRecipients.map((f) => f.email.toLowerCase()));
+    const effectiveMode = normalizeSenderMode(input.senderMode ?? ev.sender_mode);
+    const effectivePrefix = sanitizeCompanySenderPrefix(input.companySenderPrefix ?? ev.company_sender_prefix);
+    for (const recip of recipients) {
+      if (failedSet.has(recip.email.toLowerCase())) continue;
+      await recordSentBookingInvite(db, {
+        userId: user.id,
+        mailboxId: ev.mailbox_id,
+        recipientEmail: recip.email,
+        recipientName: recip.resolvedName,
+        inviteType: 'direct_invite',
+        eventTitle: ev.title,
+        eventTypeId: ev.id,
+        bookingId: booking.id,
+        senderMode: effectiveMode,
+        companySenderPrefix: effectivePrefix,
+        meetingStartUtc: new Date(startTimeUtc).toISOString(),
+        meetingEndUtc: new Date(endTimeUtc).toISOString(),
+        locationValue: ev.location_value,
+        customMessage: (input.guestNotes ?? input.message ?? '').trim().slice(0, 2000) || null,
+      });
+    }
+
     return {
       mode: 'book_now',
       bookingUrl,
@@ -2019,9 +2042,11 @@ export async function sendHostBookingInvite(
     originUrl: input.originUrl,
     fallbackInstanceName: settings.instanceName,
   });
+  const effectiveSenderMode = normalizeSenderMode(input.senderMode ?? ev.sender_mode);
+  const effectiveCompanyPrefix = sanitizeCompanySenderPrefix(input.companySenderPrefix ?? ev.company_sender_prefix);
   const sender = resolveBookingSenderIdentity({
-    senderMode: input.senderMode ?? ev.sender_mode,
-    companySenderPrefix: input.companySenderPrefix ?? ev.company_sender_prefix,
+    senderMode: effectiveSenderMode,
+    companySenderPrefix: effectiveCompanyPrefix,
     hostName: ev.host_name,
     mailboxAddress: ev.mailbox_address,
     mailboxBrandLabel: ev.mailbox_brand_label,
@@ -2034,7 +2059,8 @@ export async function sendHostBookingInvite(
   const personalNote = (input.message ?? '').trim().slice(0, 2000);
   const eventDescriptionPlain = descriptionHtmlToPlainText(ev.description);
   const eventDescriptionEmailHtml = await renderBookingDescriptionEmailHtml(ev.description);
-  const subject = (input.subject ?? '').trim().slice(0, 160) || `Book a time: ${ev.title} (${ev.duration_minutes} min)`;
+  const customSubjectClean = (input.subject ?? '').trim().slice(0, 160);
+  const subject = customSubjectClean || `Book a time: ${ev.title} (${ev.duration_minutes} min)`;
 
   const results = await Promise.all(
     recipients.map(async (recip) => {
@@ -2074,6 +2100,25 @@ export async function sendHostBookingInvite(
         text,
         html,
       });
+      if (res.sent) {
+        await recordSentBookingInvite(db, {
+          userId: user.id,
+          mailboxId: ev.mailbox_id,
+          recipientEmail: recip.email,
+          recipientName: recip.resolvedName,
+          inviteType: 'booking_link',
+          eventTitle: ev.title,
+          eventTypeId: ev.id,
+          bookingId: null,
+          senderMode: effectiveSenderMode,
+          companySenderPrefix: effectiveCompanyPrefix,
+          meetingStartUtc: null,
+          meetingEndUtc: null,
+          locationValue: ev.location_value,
+          customSubject: customSubjectClean || null,
+          customMessage: personalNote || null,
+        });
+      }
       return { email: recip.email, sent: res.sent, error: res.error };
     }),
   );
@@ -2280,6 +2325,24 @@ export async function sendDirectCalendarInvite(
     bookings.push(perRecipient.booking);
     sentCount += perRecipient.sentCount;
     failedRecipients.push(...perRecipient.failedRecipients);
+    if (perRecipient.sentCount > 0) {
+      await recordSentBookingInvite(db, {
+        userId: user.id,
+        mailboxId: mailboxRow.id,
+        recipientEmail: recip.email,
+        recipientName: recip.resolvedName,
+        inviteType: 'direct_invite',
+        eventTitle: title,
+        eventTypeId: linkedEvent?.id ?? null,
+        bookingId: perRecipient.booking.id,
+        senderMode: effectiveSenderMode,
+        companySenderPrefix: effectiveCompanyPrefix,
+        meetingStartUtc: new Date(startTimeUtc).toISOString(),
+        meetingEndUtc: new Date(endTimeUtc).toISOString(),
+        locationValue,
+        customMessage: (input.notes ?? '').trim().slice(0, 2000) || null,
+      });
+    }
   }
 
   // Send a single summary calendar copy (.ics) to the host mailbox and log one activity item.
@@ -2381,6 +2444,488 @@ export async function sendDirectCalendarInvite(
     failedRecipients,
     booking: primaryBooking,
     bookings,
+  };
+}
+
+// ── Booking Invite Logs & One-Click Resend (POST /api/bookings/invites/:id/resend) ───────────
+
+interface BookingInviteLogRow {
+  id: string;
+  user_id: string;
+  mailbox_id: string;
+  recipient_email: string;
+  recipient_name: string | null;
+  invite_type: 'booking_link' | 'direct_invite';
+  event_title: string;
+  event_type_id: string | null;
+  booking_id: string | null;
+  sender_mode: string | null;
+  company_sender_prefix: string | null;
+  meeting_start_utc: string | null;
+  meeting_end_utc: string | null;
+  location_value: string | null;
+  custom_subject: string | null;
+  custom_message: string | null;
+  sent_count: number;
+  last_sent_at: string;
+}
+
+export interface SentBookingInviteItem {
+  id: string;
+  mailboxId: number;
+  recipientEmail: string;
+  recipientName: string;
+  inviteType: 'booking_link' | 'direct_invite';
+  eventTitle: string;
+  eventTypeId: number | null;
+  bookingId: number | null;
+  senderMode: BookingSenderMode;
+  meetingStartUtc: string | null;
+  meetingEndUtc: string | null;
+  locationValue: string;
+  sentCount: number;
+  lastSentAt: string;
+}
+
+function rowToSentInvite(r: BookingInviteLogRow): SentBookingInviteItem {
+  return {
+    id: r.id,
+    mailboxId: Number(r.mailbox_id) || 0,
+    recipientEmail: r.recipient_email,
+    recipientName: r.recipient_name ?? '',
+    inviteType: r.invite_type === 'direct_invite' ? 'direct_invite' : 'booking_link',
+    eventTitle: r.event_title,
+    eventTypeId: r.event_type_id ? Number(r.event_type_id) || null : null,
+    bookingId: r.booking_id ? Number(r.booking_id) || null : null,
+    senderMode: r.sender_mode === 'company' ? 'company' : 'user',
+    meetingStartUtc: r.meeting_start_utc ?? null,
+    meetingEndUtc: r.meeting_end_utc ?? null,
+    locationValue: r.location_value ?? '',
+    sentCount: Number(r.sent_count) || 1,
+    lastSentAt: r.last_sent_at,
+  };
+}
+
+async function recordSentBookingInvite(
+  db: D1Database,
+  payload: {
+    userId: number;
+    mailboxId: number;
+    recipientEmail: string;
+    recipientName?: string | null;
+    inviteType: 'booking_link' | 'direct_invite';
+    eventTitle: string;
+    eventTypeId?: number | null;
+    bookingId?: number | null;
+    senderMode?: BookingSenderMode;
+    companySenderPrefix?: string | null;
+    meetingStartUtc?: string | null;
+    meetingEndUtc?: string | null;
+    locationValue?: string | null;
+    customSubject?: string | null;
+    customMessage?: string | null;
+  },
+): Promise<void> {
+  const normalizedEmail = payload.recipientEmail.trim().toLowerCase();
+  if (!normalizedEmail) return;
+  const uid = String(payload.userId);
+  const mid = String(payload.mailboxId);
+  const nowIso = new Date().toISOString();
+  const cleanName = (payload.recipientName ?? '').trim().slice(0, 120) || null;
+  const eventTypeIdStr = payload.eventTypeId ? String(payload.eventTypeId) : null;
+  const bookingIdStr = payload.bookingId ? String(payload.bookingId) : null;
+  const senderMode = normalizeSenderMode(payload.senderMode);
+  const companyPrefix = payload.companySenderPrefix ? sanitizeCompanySenderPrefix(payload.companySenderPrefix) : null;
+
+  try {
+    let existing: { id: string } | null = null;
+    if (payload.inviteType === 'booking_link' && eventTypeIdStr) {
+      existing = await first<{ id: string }>(
+        db,
+        `SELECT id FROM booking_invite_logs
+          WHERE user_id = ? AND recipient_email = ? AND invite_type = 'booking_link'
+            AND mailbox_id = ? AND event_type_id = ?
+          ORDER BY last_sent_at DESC
+          LIMIT 1`,
+        uid,
+        normalizedEmail,
+        mid,
+        eventTypeIdStr,
+      );
+    } else if (payload.inviteType === 'direct_invite' && bookingIdStr) {
+      existing = await first<{ id: string }>(
+        db,
+        `SELECT id FROM booking_invite_logs
+          WHERE user_id = ? AND recipient_email = ? AND booking_id = ?
+          LIMIT 1`,
+        uid,
+        normalizedEmail,
+        bookingIdStr,
+      );
+    }
+
+    if (existing) {
+      await run(
+        db,
+        `UPDATE booking_invite_logs
+            SET recipient_name = COALESCE(?, recipient_name),
+                event_title = ?,
+                sender_mode = ?,
+                company_sender_prefix = ?,
+                location_value = ?,
+                custom_subject = COALESCE(?, custom_subject),
+                custom_message = COALESCE(?, custom_message),
+                sent_count = sent_count + 1,
+                last_sent_at = ?
+          WHERE id = ? AND user_id = ?`,
+        cleanName,
+        payload.eventTitle.trim().slice(0, 160),
+        senderMode,
+        companyPrefix,
+        (payload.locationValue ?? '').trim().slice(0, 500) || null,
+        payload.customSubject ?? null,
+        payload.customMessage ?? null,
+        nowIso,
+        existing.id,
+        uid,
+      );
+    } else {
+      await run(
+        db,
+        `INSERT INTO booking_invite_logs (
+          id, user_id, mailbox_id, recipient_email, recipient_name, invite_type,
+          event_title, event_type_id, booking_id, sender_mode, company_sender_prefix,
+          meeting_start_utc, meeting_end_utc, location_value, custom_subject, custom_message,
+          sent_count, last_sent_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+        crypto.randomUUID(),
+        uid,
+        mid,
+        normalizedEmail,
+        cleanName,
+        payload.inviteType,
+        payload.eventTitle.trim().slice(0, 160),
+        eventTypeIdStr,
+        bookingIdStr,
+        senderMode,
+        companyPrefix,
+        payload.meetingStartUtc ?? null,
+        payload.meetingEndUtc ?? null,
+        (payload.locationValue ?? '').trim().slice(0, 500) || null,
+        payload.customSubject ?? null,
+        payload.customMessage ?? null,
+        nowIso,
+      );
+    }
+  } catch {
+    // Never break outbound booking/invite delivery if invite log write fails.
+  }
+}
+
+export async function resendBookingInvite(
+  env: Env,
+  user: SessionUser,
+  inviteId: string,
+  originUrl?: string,
+): Promise<{ ok: true; invite: SentBookingInviteItem }> {
+  const db = env.DB;
+  const uid = String(user.id);
+  const row = await first<BookingInviteLogRow>(
+    db,
+    'SELECT * FROM booking_invite_logs WHERE id = ? AND user_id = ?',
+    inviteId,
+    uid,
+  );
+  if (!row) throw notFound('Sent invite not found.');
+
+  const mailboxId = Number(row.mailbox_id);
+  if (!Number.isFinite(mailboxId) || mailboxId <= 0) {
+    throw badRequest('Original sending mailbox is no longer valid.');
+  }
+  const perm = await assertMailbox(db, user, mailboxId);
+  if (!perm.canSend) throw badRequest('You do not have permission to send from this mailbox.');
+
+  const settings = await loadSettings(db);
+  const crmName = await lookupCrmContactNameForUser(db, user.id, row.recipient_email);
+  const recipientName = (row.recipient_name ?? '').trim() || crmName || '';
+  const greeting = formatPersonalGreeting(recipientName);
+  const senderMode = normalizeSenderMode(row.sender_mode);
+  const companySenderPrefix = sanitizeCompanySenderPrefix(row.company_sender_prefix);
+
+  if (row.invite_type === 'booking_link') {
+    const eventTypeId = row.event_type_id ? Number(row.event_type_id) : 0;
+    if (!eventTypeId) throw badRequest('This booking link invite is missing its original Event Type.');
+    const ev = await first<ResolvedPublicEvent>(
+      db,
+      `SELECT et.*, m.address AS mailbox_address, m.display_name AS mailbox_display_name, m.brand_label AS mailbox_brand_label,
+              COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
+              u.name AS user_name,
+              u.email AS user_email
+         FROM booking_event_types et
+         JOIN mailboxes m ON m.id = et.mailbox_id
+         JOIN users u ON u.id = et.user_id
+        WHERE et.id = ? AND et.user_id = ?`,
+      eventTypeId,
+      user.id,
+    );
+    if (!ev) throw notFound('The original Event Type no longer exists.');
+
+    const bookingUrl = await resolveBookingUrlForEvent(
+      env,
+      ev.mailbox_id,
+      usernameFromEmail(ev.user_email),
+      ev.slug,
+      settings.appUrl,
+    );
+    const brand = await resolveDomainBrandForMailbox(db, ev.mailbox_id, {
+      appUrl: settings.appUrl,
+      originUrl,
+      fallbackInstanceName: settings.instanceName,
+    });
+    const sender = resolveBookingSenderIdentity({
+      senderMode,
+      companySenderPrefix: row.company_sender_prefix ?? ev.company_sender_prefix,
+      hostName: ev.host_name,
+      mailboxAddress: ev.mailbox_address,
+      mailboxBrandLabel: ev.mailbox_brand_label,
+      brandCompanyName: brand.companyName,
+      brandHasCustomBrand: brand.hasCustomBrand,
+    });
+    const inviterDisplayName = formatHostBodyName(ev.mailbox_display_name, ev.user_name, ev.mailbox_address);
+    const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
+    const locationDisplay = formatLocationDisplay(ev.location_type, ev.location_value);
+    const personalNote = (row.custom_message ?? '').trim().slice(0, 2000);
+    const eventDescriptionPlain = descriptionHtmlToPlainText(ev.description);
+    const eventDescriptionEmailHtml = await renderBookingDescriptionEmailHtml(ev.description);
+    const subject = (row.custom_subject ?? '').trim() || `Book a time: ${ev.title} (${ev.duration_minutes} min)`;
+
+    const text = [
+      greeting,
+      '',
+      `${inviterDisplayName} invited you to schedule "${ev.title}" (${ev.duration_minutes} min).`,
+      personalNote ? `\n${personalNote}` : '',
+      eventDescriptionPlain ? `\n${eventDescriptionPlain}` : '',
+      '',
+      `Location: ${locationDisplay}`,
+      `Choose a time here: ${bookingUrl}`,
+    ]
+      .filter((line, i, arr) => line !== '' || arr[i - 1] !== '')
+      .join('\n');
+
+    const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+    ${brandHeaderHtml}
+    <p>${escapeHtml(greeting)}</p>
+    <p><strong>${escapeHtml(inviterDisplayName)}</strong> invited you to schedule <strong>${escapeHtml(ev.title)}</strong> (${ev.duration_minutes} min).</p>
+    ${personalNote ? `<blockquote style="border-left:3px solid #d1d5db;margin:12px 0;padding:4px 12px;color:#374151">${escapeHtml(personalNote)}</blockquote>` : ''}
+    ${eventDescriptionEmailHtml ? `<div style="margin:12px 0;padding:12px 14px;border-radius:8px;background:#f8f9fb;border:1px solid #e5e7eb;color:#374151;font-size:14px;line-height:1.55">${eventDescriptionEmailHtml}</div>` : ''}
+    <p><strong>Duration:</strong> ${ev.duration_minutes} minutes<br/><strong>Location:</strong> ${escapeHtml(locationDisplay)}</p>
+    <p style="margin:18px 0">
+      <a href="${escapeHtml(bookingUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#4f46e5;color:#ffffff;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px">Book a Time</a>
+    </p>
+    <p style="font-size:12px;color:#555;word-break:break-all">Or open: <a href="${escapeHtml(bookingUrl)}" style="color:#4f46e5">${escapeHtml(bookingUrl)}</a></p>
+  </div>`;
+
+    const res = await sendTransactionalEmail(env, {
+      mailboxId: ev.mailbox_id,
+      from: sender.from,
+      replyTo: sender.replyTo,
+      to: [{ name: recipientName, address: row.recipient_email }],
+      subject,
+      text,
+      html,
+    });
+    if (!res.sent) {
+      throw badRequest(res.error || 'Sending provider rejected or skipped delivery.');
+    }
+  } else {
+    // Resend direct calendar invite (.ics METHOD:REQUEST) strictly to this single recipient.
+    const mailboxRow = await first<{
+      id: number;
+      address: string;
+      display_name: string | null;
+      brand_label: string | null;
+    }>(
+      db,
+      'SELECT id, address, display_name, brand_label FROM mailboxes WHERE id = ?',
+      mailboxId,
+    );
+    if (!mailboxRow) throw notFound('Original sending mailbox not found.');
+
+    const linkedBooking = row.booking_id
+      ? await first<{
+          id: number;
+          custom_title: string | null;
+          custom_location: string | null;
+          guest_notes: string;
+          guest_timezone: string;
+          start_time_utc: number;
+          end_time_utc: number;
+          cancel_token: string;
+          status: string;
+        }>(
+          db,
+          'SELECT id, custom_title, custom_location, guest_notes, guest_timezone, start_time_utc, end_time_utc, cancel_token, status FROM bookings WHERE id = ? AND user_id = ?',
+          Number(row.booking_id),
+          user.id,
+        )
+      : null;
+
+    if (linkedBooking && linkedBooking.status === 'cancelled') {
+      throw badRequest('This booking was cancelled and cannot be resent.');
+    }
+
+    const startTimeUtc =
+      linkedBooking?.start_time_utc ??
+      (row.meeting_start_utc ? Date.parse(row.meeting_start_utc) : NaN);
+    const endTimeUtc =
+      linkedBooking?.end_time_utc ??
+      (row.meeting_end_utc ? Date.parse(row.meeting_end_utc) : startTimeUtc + 30 * 60_000);
+    if (!Number.isFinite(startTimeUtc) || !Number.isFinite(endTimeUtc)) {
+      throw badRequest('Original meeting time is unavailable for this invite.');
+    }
+
+    const avail = await loadUserAvailabilityInternal(db, user.id);
+    const guestTz = linkedBooking?.guest_timezone && isValidTimezone(linkedBooking.guest_timezone)
+      ? linkedBooking.guest_timezone
+      : avail.timezone;
+    const title = (linkedBooking?.custom_title ?? '').trim() || row.event_title;
+    const locationRaw = (linkedBooking?.custom_location ?? row.location_value ?? '').trim();
+    const locationType = inferDirectLocationType(locationRaw);
+    const locationDisplay = formatLocationDisplay(locationType, locationRaw);
+    const guestNotes = (linkedBooking?.guest_notes ?? row.custom_message ?? '').trim();
+
+    const brand = await resolveDomainBrandForMailbox(db, mailboxRow.id, {
+      appUrl: settings.appUrl,
+      originUrl,
+      fallbackInstanceName: settings.instanceName,
+    });
+    const hostDisplayName = (mailboxRow.display_name ?? '').trim() || user.name || mailboxRow.address;
+    const inviterDisplayName = formatHostBodyName(mailboxRow.display_name, user.name, mailboxRow.address);
+    const sender = resolveBookingSenderIdentity({
+      senderMode,
+      companySenderPrefix,
+      hostName: hostDisplayName,
+      mailboxAddress: mailboxRow.address,
+      mailboxBrandLabel: mailboxRow.brand_label,
+      brandCompanyName: brand.companyName,
+      brandHasCustomBrand: brand.hasCustomBrand,
+    });
+
+    const friendlyGuest = formatFriendlyRange(startTimeUtc, endTimeUtc, guestTz);
+    const cancelUrl = linkedBooking?.cancel_token
+      ? publicCancelUrl(brand.publicBaseUrl ?? settings.appUrl, linkedBooking.cancel_token)
+      : '';
+    const icsDescription = [
+      `Event: ${title}`,
+      `Host: ${hostDisplayName} <${mailboxRow.address}>`,
+      `Location: ${locationDisplay}`,
+      guestNotes ? `Notes: ${guestNotes}` : '',
+      cancelUrl ? `Cancel or reschedule: ${cancelUrl}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const ics = buildIcsInvite({
+      uid: bookingUid(linkedBooking?.id ?? Date.now(), mailboxRow.address),
+      method: 'REQUEST',
+      sequence: Number(row.sent_count) || 1,
+      startTimeUtc,
+      endTimeUtc,
+      summary: title,
+      description: icsDescription,
+      location: locationDisplay,
+      organizerName: sender.organizerName,
+      organizerEmail: sender.organizerEmail,
+      attendeeName: recipientName || row.recipient_email,
+      attendeeEmail: row.recipient_email,
+      additionalAttendees: sender.includeHostAsAttendee
+        ? [{ name: hostDisplayName, email: mailboxRow.address, partstat: 'ACCEPTED' }]
+        : [],
+    });
+
+    const brandHeaderHtml = renderBrandedEmailHeaderHtml(brand);
+    const text = [
+      greeting,
+      '',
+      `${inviterDisplayName} invited you to "${title}".`,
+      '',
+      `When: ${friendlyGuest}`,
+      `Where: ${locationDisplay}`,
+      guestNotes ? `Notes: ${guestNotes}` : '',
+      '',
+      'A calendar invite (.ics) is attached to this email.',
+      cancelUrl ? `Need to cancel? ${cancelUrl}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const html = `<div style="font-family:system-ui,-apple-system,sans-serif;line-height:1.55;color:#111">
+    ${brandHeaderHtml}
+    <p>${escapeHtml(greeting)}</p>
+    <p><strong>${escapeHtml(inviterDisplayName)}</strong> invited you to <strong>${escapeHtml(title)}</strong>.</p>
+    <p><strong>When:</strong> ${escapeHtml(friendlyGuest)}<br/><strong>Where:</strong> ${escapeHtml(locationDisplay)}</p>
+    ${guestNotes ? `<p><strong>Notes:</strong> ${escapeHtml(guestNotes)}</p>` : ''}
+    <p style="font-size:13px;color:#444">A calendar invite (<code>invite.ics</code>) is attached to this email.</p>
+    ${cancelUrl ? `<p style="font-size:12px;color:#555">Need to cancel? <a href="${escapeHtml(cancelUrl)}" style="color:#4f46e5;text-decoration:underline">${escapeHtml(cancelUrl)}</a></p>` : ''}
+  </div>`;
+
+    const res = await sendTransactionalEmail(env, {
+      mailboxId: mailboxRow.id,
+      from: sender.from,
+      replyTo: sender.replyTo,
+      to: [{ name: recipientName, address: row.recipient_email }],
+      subject: `Invitation: ${title} (${friendlyGuest})`,
+      text,
+      html,
+      attachments: [
+        {
+          filename: 'invite.ics',
+          contentType: 'text/calendar; charset=utf-8; method=REQUEST',
+          content: new Uint8Array(Buffer.from(ics, 'utf8')),
+        },
+      ],
+    });
+    if (!res.sent) {
+      throw badRequest(res.error || 'Sending provider rejected or skipped delivery.');
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextCount = (Number(row.sent_count) || 1) + 1;
+  await run(
+    db,
+    `UPDATE booking_invite_logs
+        SET sent_count = ?,
+            last_sent_at = ?,
+            recipient_name = COALESCE(NULLIF(?, ''), recipient_name)
+      WHERE id = ? AND user_id = ?`,
+    nextCount,
+    nowIso,
+    recipientName,
+    row.id,
+    uid,
+  );
+
+  await logActivity(db, {
+    userId: user.id,
+    mailboxId,
+    eventType: 'booking.created',
+    title: `Invite Resent: ${row.event_title}`,
+    description: `Resent ${row.invite_type === 'direct_invite' ? 'calendar invite' : 'booking link'} to ${recipientName ? `${recipientName} (${row.recipient_email})` : row.recipient_email} · ${nextCount}x`,
+    actionUrl: row.invite_type === 'direct_invite' ? '/calendar?tab=bookings' : '/calendar',
+  });
+
+  const updated = await first<BookingInviteLogRow>(
+    db,
+    'SELECT * FROM booking_invite_logs WHERE id = ? AND user_id = ?',
+    row.id,
+    uid,
+  );
+  return {
+    ok: true,
+    invite: rowToSentInvite(
+      updated ?? { ...row, sent_count: nextCount, last_sent_at: nowIso, recipient_name: recipientName || row.recipient_name },
+    ),
   };
 }
 

@@ -70,10 +70,33 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         PRIMARY KEY (file_key, chunk_index)
       )`,
     ),
+    db.prepare(
+      `CREATE TABLE IF NOT EXISTS booking_invite_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        mailbox_id TEXT NOT NULL,
+        recipient_email TEXT NOT NULL,
+        recipient_name TEXT,
+        invite_type TEXT NOT NULL CHECK (invite_type IN ('booking_link', 'direct_invite')),
+        event_title TEXT NOT NULL,
+        event_type_id TEXT,
+        booking_id TEXT,
+        sender_mode TEXT NOT NULL DEFAULT 'user',
+        company_sender_prefix TEXT,
+        meeting_start_utc TEXT,
+        meeting_end_utc TEXT,
+        location_value TEXT,
+        custom_subject TEXT,
+        custom_message TEXT,
+        sent_count INTEGER NOT NULL DEFAULT 1,
+        last_sent_at TEXT NOT NULL
+      )`,
+    ),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_booking_event_types_user ON booking_event_types(user_id)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_booking_availability_user ON booking_availability(user_id, day_of_week)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_bookings_user_time ON bookings(user_id, start_time_utc, end_time_utc, status)'),
     db.prepare('CREATE INDEX IF NOT EXISTS idx_bookings_event_type ON bookings(event_type_id, start_time_utc)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS idx_booking_invite_logs_user_recipient ON booking_invite_logs(user_id, recipient_email, last_sent_at DESC)'),
   ]);
 
   // Backwards-compatible column safeguard for existing live D1 databases.

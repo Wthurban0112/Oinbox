@@ -29,6 +29,7 @@ import { Avatar, Badge, PageSpinner } from '../../web/components/ui/misc';
 import { useToast } from '../../web/components/ui/overlay';
 import type { CrmContact, CrmContactProfile } from '../types';
 import { BrandBadge, resolveBrandIdentity } from './BrandBadge';
+import { SentInvitesCard } from './SentInvitesCard';
 
 interface ContactFormState {
   fullName: string;
@@ -591,6 +592,17 @@ export function CrmContactPanel({
                   <p className="text-xs text-faint">No contracts or NDAs sent yet.</p>
                 )}
               </div>
+
+              {/* 4. Sent Invites */}
+              <SentInvitesCard
+                contactEmail={activeContact.address}
+                contactName={form.fullName || activeContact.name || ''}
+                contactCompany={form.company}
+                isSavedCrmContact={Boolean(profileQ.data?.contact.id)}
+                activeMailboxId={threadQ.data?.thread.mailboxId}
+                mailboxes={mailboxes}
+                invites={history?.sentInvites ?? []}
+              />
             </div>
           </div>
         )}
