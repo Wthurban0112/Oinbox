@@ -224,7 +224,7 @@ export function SenderEmailPopover({
           ? { ...prev, contact: res.contact }
           : {
               contact: res.contact,
-              history: { threadCount: 0, threads: [], bookings: [], documents: [] },
+              history: { threadCount: 0, threads: [], bookings: [], documents: [], sentInvites: [] },
             },
       );
       void qc.invalidateQueries({ queryKey: ['crm', 'contact', normalizedEmail] });

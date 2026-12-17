@@ -11,6 +11,7 @@ import type {
   CrmContactProfile,
   CrmContactSummary,
   CrmDocumentItem,
+  CrmSentInviteItem,
   CrmThreadItem,
 } from './types';
 
@@ -464,6 +465,56 @@ export async function getCrmContactProfile(
     }
   }
 
+  // 4. Sent booking links & direct calendar invites (strictly scoped to user_id & normalized recipient_email).
+  let sentInvites: CrmSentInviteItem[] = [];
+  try {
+    const inviteRows = await all<{
+      id: string;
+      mailbox_id: string;
+      recipient_email: string;
+      recipient_name: string | null;
+      invite_type: 'booking_link' | 'direct_invite';
+      event_title: string;
+      event_type_id: string | null;
+      booking_id: string | null;
+      sender_mode: string | null;
+      meeting_start_utc: string | null;
+      meeting_end_utc: string | null;
+      location_value: string | null;
+      sent_count: number;
+      last_sent_at: string;
+    }>(
+      db,
+      `SELECT id, mailbox_id, recipient_email, recipient_name, invite_type, event_title,
+              event_type_id, booking_id, sender_mode, meeting_start_utc, meeting_end_utc,
+              location_value, sent_count, last_sent_at
+         FROM booking_invite_logs
+        WHERE user_id = ? AND recipient_email = ?
+        ORDER BY last_sent_at DESC
+        LIMIT 15`,
+      uid,
+      email,
+    );
+    sentInvites = inviteRows.map((r) => ({
+      id: r.id,
+      mailboxId: Number(r.mailbox_id) || 0,
+      recipientEmail: r.recipient_email,
+      recipientName: r.recipient_name ?? '',
+      inviteType: r.invite_type === 'direct_invite' ? 'direct_invite' : 'booking_link',
+      eventTitle: r.event_title,
+      eventTypeId: r.event_type_id ? Number(r.event_type_id) || null : null,
+      bookingId: r.booking_id ? Number(r.booking_id) || null : null,
+      senderMode: r.sender_mode === 'company' ? 'company' : 'user',
+      meetingStartUtc: r.meeting_start_utc ?? null,
+      meetingEndUtc: r.meeting_end_utc ?? null,
+      locationValue: r.location_value ?? '',
+      sentCount: Number(r.sent_count) || 1,
+      lastSentAt: r.last_sent_at,
+    }));
+  } catch {
+    // Table absent on uninitialized DB; keep empty sentInvites array.
+  }
+
   const contact: CrmContact = existing
     ? {
         ...rowToContact(existing),
@@ -488,6 +539,7 @@ export async function getCrmContactProfile(
       threads,
       bookings,
       documents,
+      sentInvites,
     },
   };
 }
