@@ -63,6 +63,7 @@ import { PickTimeDialog } from './PickTimeDialog';
 import { useThread, useThreadActions, type Action } from './data';
 import { BrandBadge, resolveBrandIdentity } from '../../../crm/web/BrandBadge';
 import { SenderEmailPopover } from '../../../crm/web/SenderEmailPopover';
+import { QuickSendInviteModal, type QuickInviteTarget } from '../../../booking/web/QuickSendInviteModal';
 import { MoveToFolderMenu } from '../../../folders/web/MoveToFolderMenu';
 import { QuickSenderRuleDialog } from '../../../folders/web/QuickSenderRuleDialog';
 import { useCustomFolders, useMoveToFolder } from '../../../folders/web/useFolders';
@@ -132,6 +133,7 @@ export function ThreadView({
   const [pickSnooze, setPickSnooze] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [quickRuleOpen, setQuickRuleOpen] = useState(false);
+  const [inviteTarget, setInviteTarget] = useState<QuickInviteTarget | null>(null);
   const own = useMemo(() => ownAddresses(mailboxes), [mailboxes]);
   const mailbox = mailboxes.find((m) => m.id === data?.thread.mailboxId);
   const user = useUser();
@@ -496,6 +498,7 @@ export function ThreadView({
                   onReply={(kind) => startReply(m, kind)}
                   onChanged={() => qc.invalidateQueries({ queryKey: ['thread', threadId] })}
                   onOpenCrmContact={onOpenCrmContact}
+                  onSendInvite={setInviteTarget}
                 />
               ))}
             </div>
@@ -597,6 +600,12 @@ export function ThreadView({
           onCompleted={() => onBack()}
         />
       )}
+      <QuickSendInviteModal
+        target={inviteTarget}
+        mailboxId={t.mailboxId}
+        mailboxes={mailboxes}
+        onClose={() => setInviteTarget(null)}
+      />
     </div>
   );
 }
@@ -818,6 +827,7 @@ function MessageItem({
   onReply,
   onChanged,
   onOpenCrmContact,
+  onSendInvite,
 }: {
   message: Message;
   own: Set<string>;
@@ -828,6 +838,7 @@ function MessageItem({
   onReply: (kind: ReplyKind) => void;
   onChanged: () => void;
   onOpenCrmContact?: (email: string, name?: string) => void;
+  onSendInvite?: (target: QuickInviteTarget) => void;
 }) {
   const { data: session } = useSession();
   const toast = useToast();
@@ -936,6 +947,7 @@ function MessageItem({
                   logo={m.fromLogo}
                   triggerClassName="max-w-[220px] sm:max-w-none text-[12.5px] text-faint"
                   onEditContact={onOpenCrmContact}
+                  onSendInvite={onSendInvite}
                 />
               </>
             ) : (
@@ -945,6 +957,7 @@ function MessageItem({
                 logo={m.fromLogo}
                 triggerClassName="text-sm font-semibold text-fg"
                 onEditContact={onOpenCrmContact}
+                onSendInvite={onSendInvite}
               />
             )}
             <span onClick={(e) => e.stopPropagation()}>
