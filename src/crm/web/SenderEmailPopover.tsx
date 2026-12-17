@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Building2, Check, Copy, Pencil, Phone, UserCheck, UserPlus } from 'lucide-react';
+import { Building2, CalendarPlus, Check, Copy, Pencil, Phone, UserCheck, UserPlus } from 'lucide-react';
 import { errorText, get, put } from '../../web/lib/api';
 import { cn, copyText } from '../../web/lib/utils';
 import { Avatar, Badge } from '../../web/components/ui/misc';
@@ -20,6 +20,7 @@ export interface SenderEmailPopoverProps {
   /** Optional custom class for the inline trigger button (e.g., bold primary text when sender has no display name). */
   triggerClassName?: string;
   onEditContact?: (email: string, name?: string) => void;
+  onSendInvite?: (target: { email: string; name: string; company?: string; fromCrm?: boolean }) => void;
 }
 
 const CARD_WIDTH = 304;
@@ -32,6 +33,7 @@ export function SenderEmailPopover({
   logo,
   triggerClassName,
   onEditContact,
+  onSendInvite,
 }: SenderEmailPopoverProps) {
   const normalizedEmail = email.trim().toLowerCase();
   const displayName = name.trim();
@@ -76,7 +78,7 @@ export function SenderEmailPopover({
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const cardH = cardRef.current?.offsetHeight ?? (showInlineForm ? 320 : 196);
+    const cardH = cardRef.current?.offsetHeight ?? (showInlineForm ? 320 : 236);
     const margin = 10;
 
     let left = rect.left;
@@ -260,6 +262,20 @@ export function SenderEmailPopover({
     onEditContact?.(normalizedEmail, targetName);
   };
 
+  const handleSendInviteClick = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const targetName = (contact?.fullName || displayName || '').trim();
+    const targetCompany = contact?.company?.trim() || undefined;
+    const saved = isSaved;
+    closeAll();
+    onSendInvite?.({
+      email: normalizedEmail,
+      name: targetName,
+      company: targetCompany,
+      fromCrm: saved,
+    });
+  };
+
   if (!normalizedEmail) return null;
 
   return (
@@ -429,6 +445,18 @@ export function SenderEmailPopover({
                     </Button>
                   </div>
                 </form>
+              )}
+
+              {onSendInvite && !showInlineForm && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleSendInviteClick}
+                  icon={<CalendarPlus className="h-3.5 w-3.5" />}
+                  className="w-full justify-start"
+                >
+                  Send Invite
+                </Button>
               )}
             </div>
           </div>,
