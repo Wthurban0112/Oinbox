@@ -1,6 +1,7 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Navigate, Route, Routes, useLocation } from 'react-router';
 import { useSession } from './lib/session';
+import { DEFAULT_BRAND_NAME, resolveBrandName } from './lib/brand';
 import { errorText } from './lib/api';
 import { PageSpinner } from './components/ui/misc';
 import { Button } from './components/ui/button';
@@ -32,11 +33,17 @@ function getBookingsPortalDomain(): string | null {
 
 function AuthenticatedApp() {
   const { data: session, isLoading, error, refetch } = useSession();
+  const brandName = resolveBrandName(session?.instanceName);
+
+  useEffect(() => {
+    document.title = brandName;
+  }, [brandName]);
+
   if (isLoading) return <PageSpinner />;
   if (!session) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-        <p className="text-sm text-muted">OpenInbox could not reach its API: {errorText(error)}</p>
+        <p className="text-sm text-muted">{DEFAULT_BRAND_NAME} could not reach its API: {errorText(error)}</p>
         <Button onClick={() => refetch()}>Try again</Button>
       </div>
     );

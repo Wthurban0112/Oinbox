@@ -305,7 +305,14 @@ describe('first-run setup', () => {
     await setupInstance(c);
     const before = (await c.get('/api/admin/settings')).appUrl;
     expect(before).toBeTruthy();
+    expect(await c.get('/api/auth/session')).toMatchObject({ instanceName: 'Agentic' });
+    expect(await c.get('/api/admin/settings')).toMatchObject({ instanceName: 'Agentic', defaultInstanceName: 'Agentic' });
     await c.patch('/api/admin/settings', { instanceName: 'Acme Mail' });
     expect(await c.get('/api/admin/settings')).toMatchObject({ instanceName: 'Acme Mail', appUrl: before });
+    expect(await c.get('/api/auth/session')).toMatchObject({ instanceName: 'Acme Mail' });
+    // Clearing instanceName reverts cleanly to the APP_NAME default.
+    await c.patch('/api/admin/settings', { instanceName: '' });
+    expect(await c.get('/api/admin/settings')).toMatchObject({ instanceName: 'Agentic', appUrl: before });
+    expect(await c.get('/api/auth/session')).toMatchObject({ instanceName: 'Agentic' });
   });
 });

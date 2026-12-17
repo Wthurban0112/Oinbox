@@ -10,6 +10,10 @@
   "compatibility_flags": ["nodejs_compat"],
   // Without this, a Worker on a new account gets no URL.
   "workers_dev": true,
+  "vars": {
+    // Configurable white-label brand name (overridable in Cloudflare Worker Variables or Admin -> Settings).
+    "APP_NAME": "Agentic"
+  },
   "assets": {
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]

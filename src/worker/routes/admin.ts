@@ -26,7 +26,7 @@ import {
   updateUserSchema,
 } from '../../shared/schemas';
 import { all, first, run } from '../db/db';
-import { loadSettings, saveSettings, type AppSettings } from '../db/settings';
+import { loadSettings, resolveDefaultAppName, saveSettings, type AppSettings } from '../db/settings';
 import { clientIp, currentUser } from '../auth/middleware';
 import { badRequest, conflict, errorMessage, HttpError, notFound } from '../lib/errors';
 import { decrypt, encrypt, encryptJson } from '../lib/crypto';
@@ -619,6 +619,7 @@ admin.get('/settings', async (c) => {
   const aiStatus = await activeAiStatus(c.env, s);
   return c.json({
     instanceName: s.instanceName,
+    defaultInstanceName: resolveDefaultAppName(c.env),
     maxInboundMb: s.maxInboundMb,
     trashRetentionDays: s.trashRetentionDays,
     spamRetentionDays: s.spamRetentionDays,
@@ -639,8 +640,10 @@ admin.patch('/settings', async (c) => {
   const input = await body(c, settingsSchema);
   const before = await settingsOf(c);
   // Only the fields sent: saving appUrl as undefined would delete it.
+  // Saving instanceName as "" clears the D1 override so APP_NAME takes effect.
   await saveSettings(c.env.DB, {
     ...input,
+    ...(input.instanceName !== undefined ? { instanceName: (input.instanceName.trim() || null) as unknown as string } : {}),
     ...(input.appUrl !== undefined ? { appUrl: input.appUrl.replace(/\/$/, '') } : {}),
     ...(input.aiModel !== undefined ? { aiModel: input.aiModel?.trim() || null } : {}),
   });

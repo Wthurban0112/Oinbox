@@ -16,8 +16,10 @@ export interface Env {
   MAILJET_API_BASE?: string;
   GITHUB_API_BASE?: string;
   WORKER_NAME?: string;
+  APP_NAME?: string;
 }
 
 declare global {
   const __APP_VERSION__: string;
+  const __APP_NAME__: string;
 }

@@ -3,7 +3,9 @@ import { Navigate, useLocation, useNavigate, useParams, useSearchParams, Routes,
 import { useQueryClient } from '@tanstack/react-query';
 import { Inbox, Sparkles } from 'lucide-react';
 import { api, errorText, post } from '../../lib/api';
+import { resolveBrandName } from '../../lib/brand';
 import { fullDate } from '../../lib/format';
+import { useSession } from '../../lib/session';
 import { cn, storageGet, storageSet } from '../../lib/utils';
 import { withSignature, Composer, type ComposeState, type SendRequest } from './Composer';
 import { MailSidebar } from './MailSidebar';
@@ -411,14 +413,17 @@ function MailApp() {
     return () => window.removeEventListener('keydown', onKey);
   }, [list, focusIndex, selected, allMatching, threadId, view, base, suffix, mailboxParam, navigate, openCompose, openThread, act, bulkAction, setSelected, toast]);
 
-  // The browser tab shows the unread count.
+  const { data: session } = useSession();
+  const brandName = resolveBrandName(session?.instanceName);
+
+  // The browser tab shows the unread count and configured brand name.
   useEffect(() => {
     const unread = (mailboxes ?? []).reduce((n, m) => n + (m.unread.inbox ?? 0), 0);
-    document.title = unread ? `(${unread}) Inbox · OpenInbox` : 'OpenInbox';
+    document.title = unread ? `(${unread}) Inbox · ${brandName}` : brandName;
     return () => {
-      document.title = 'OpenInbox';
+      document.title = brandName;
     };
-  }, [mailboxes]);
+  }, [mailboxes, brandName]);
 
   if (isLoading || !mailboxes) return <PageSpinner />;
 

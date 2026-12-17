@@ -1651,7 +1651,11 @@ export async function getPublicBookingByCancelToken(env: Env, cancelToken: strin
 export async function getBookingIcsByCancelToken(env: Env, cancelToken: string): Promise<{ filename: string; ics: string }> {
   const row = await loadBookingWithHostByToken(env.DB, cancelToken);
   if (!row) throw notFound('Booking invite not found.');
-  const brand = await resolveDomainBrandForMailbox(env.DB, row.mailbox_id);
+  const settings = await loadSettings(env.DB);
+  const brand = await resolveDomainBrandForMailbox(env.DB, row.mailbox_id, {
+    appUrl: settings.appUrl,
+    fallbackInstanceName: settings.instanceName,
+  });
   const sender = resolveBookingSenderIdentity({
     senderMode: row.sender_mode ?? row.et_sender_mode,
     companySenderPrefix: row.company_sender_prefix ?? row.et_company_sender_prefix,
@@ -1674,7 +1678,7 @@ export async function getBookingIcsByCancelToken(env: Env, cancelToken: string):
     row.guest_notes ? `Notes: ${row.guest_notes}` : '',
   ]
     .filter(Boolean)
-    .join('\n\n') || (brand.hasCustomBrand ? `Scheduled with ${row.host_name} (${brand.companyName})` : `Scheduled via OpenInbox with ${row.host_name}`);
+    .join('\n\n') || (brand.hasCustomBrand ? `Scheduled with ${row.host_name} (${brand.companyName})` : `Scheduled via ${settings.instanceName} with ${row.host_name}`);
   const ics = buildIcsInvite({
     uid: bookingUid(row.id, row.mailbox_address),
     method: row.status === 'cancelled' ? 'CANCEL' : 'REQUEST',

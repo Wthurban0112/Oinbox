@@ -1,6 +1,6 @@
 // Instance settings in the key/value `settings` table, with a short per-isolate cache so hot paths
 // (every API request, every inbound message) don't re-read them.
-import { DEFAULT_SETTINGS, type RemoteImagesPolicy, type SenderLogosPolicy, type SpamPolicy } from '../../shared/constants';
+import { APP_NAME, DEFAULT_SETTINGS, type RemoteImagesPolicy, type SenderLogosPolicy, type SpamPolicy } from '../../shared/constants';
 import { all, run } from './db';
 
 export interface AppSettings {
@@ -53,7 +53,7 @@ const NUMERIC = new Set<keyof AppSettings>(['setupCompletedAt', 'keyGeneratedAt'
 
 const DEFAULTS: AppSettings = {
   setupCompletedAt: null,
-  instanceName: 'OpenInbox',
+  instanceName: APP_NAME,
   appUrl: null,
   cfAccountId: null,
   cfAccountName: null,
@@ -74,20 +74,40 @@ const DEFAULTS: AppSettings = {
   keyGeneratedAt: null,
 };
 
+let configuredAppName: string | null = null;
+
+export function setConfiguredAppName(name?: string | null): void {
+  const clean = (name ?? '').trim().slice(0, 60);
+  const next = clean || null;
+  if (next !== configuredAppName) {
+    configuredAppName = next;
+    cache = null;
+  }
+}
+
+export function resolveDefaultAppName(env?: { APP_NAME?: string }): string {
+  const fromEnv = (env?.APP_NAME ?? '').trim().slice(0, 60);
+  if (fromEnv) return fromEnv;
+  if (configuredAppName) return configuredAppName;
+  return APP_NAME;
+}
+
 const TTL = 10_000;
-let cache: { at: number; value: AppSettings } | null = null;
+let cache: { at: number; defaultName: string; value: AppSettings } | null = null;
 
 export async function loadSettings(db: D1Database, fresh = false): Promise<AppSettings> {
-  if (!fresh && cache && Date.now() - cache.at < TTL) return cache.value;
+  const defaultName = resolveDefaultAppName();
+  if (!fresh && cache && cache.defaultName === defaultName && Date.now() - cache.at < TTL) return cache.value;
   const rows = await all<{ key: string; value: string }>(db, 'SELECT key, value FROM settings');
   const byKey = new Map(rows.map((r) => [r.key, r.value]));
-  const value = { ...DEFAULTS } as Record<string, unknown>;
+  const value = { ...DEFAULTS, instanceName: defaultName } as Record<string, unknown>;
   for (const [field, key] of Object.entries(KEYS) as [keyof AppSettings, string][]) {
     const raw = byKey.get(key);
     if (raw === undefined) continue;
+    if (field === 'instanceName' && !raw.trim()) continue;
     value[field] = NUMERIC.has(field) ? Number(raw) : raw;
   }
-  cache = { at: Date.now(), value: value as unknown as AppSettings };
+  cache = { at: Date.now(), defaultName, value: value as unknown as AppSettings };
   return cache.value;
 }
 

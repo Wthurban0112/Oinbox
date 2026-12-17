@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowRight, Ban, Key, Plus, Settings, Sparkles, X } from 'lucide-react';
 import { del, get, patch, post } from '../../lib/api';
+import { DEFAULT_BRAND_NAME, resolveBrandName } from '../../lib/brand';
 import { timeAgo } from '../../lib/format';
 import { useAction, useInvalidate } from '../../lib/hooks';
 import { Button, IconButton } from '../../components/ui/button';
@@ -12,6 +13,7 @@ import { ConfirmDialog } from '../../components/ui/overlay';
 
 interface InstanceSettings {
   instanceName: string;
+  defaultInstanceName?: string;
   maxInboundMb: number;
   trashRetentionDays: number;
   spamRetentionDays: number;
@@ -77,8 +79,16 @@ function GeneralSettings() {
     <Card>
       <CardHeader icon={<Settings />} title="General" />
       <div className="grid gap-x-6 gap-y-[18px] px-5 pt-[18px] pb-5 md:grid-cols-2">
-        <Field label="Instance name" hint="Shown in the header and on the sign-in page.">
-          <Input value={s.instanceName} onChange={(e) => set('instanceName', e.target.value)} />
+        <Field
+          label="Workspace / App name"
+          hint={`Shown in the sidebar logo, browser tab title, sign-in page, and public footers. Leave blank to use the APP_NAME default (${s.defaultInstanceName || DEFAULT_BRAND_NAME}).`}
+        >
+          <Input
+            value={s.instanceName}
+            placeholder={s.defaultInstanceName || DEFAULT_BRAND_NAME}
+            maxLength={60}
+            onChange={(e) => set('instanceName', e.target.value)}
+          />
         </Field>
         <Field label="App address" hint="Used in webhook URLs and links. Set automatically at setup.">
           <Input value={s.appUrl ?? ''} onChange={(e) => set('appUrl', e.target.value)} placeholder="https://mail.example.com" />
@@ -134,7 +144,7 @@ function GeneralSettings() {
             run(
               'save',
               async () => {
-                const { version: _v, keyRotation: _k, aiAvailable: _aa, aiEffectiveModel: _ae, aiDefaultModel: _ad, aiModel: _am, appUrl, ...rest } = s;
+                const { version: _v, keyRotation: _k, aiAvailable: _aa, aiEffectiveModel: _ae, aiDefaultModel: _ad, aiModel: _am, defaultInstanceName: _di, appUrl, ...rest } = s;
                 await patch('/admin/settings', { ...rest, ...(appUrl ? { appUrl } : {}) });
                 await invalidate(['admin', 'settings'], ['session']);
               },
@@ -380,7 +390,7 @@ function Maintenance() {
           <Button size="sm" onClick={() => setConfirm(true)} icon={<Key className="h-3.5 w-3.5" />}>
             Re-encrypt now
           </Button>
-          <span className="text-xs text-faint">OpenInbox {settings.data?.version}</span>
+          <span className="text-xs text-faint">{resolveBrandName(settings.data?.instanceName)} {settings.data?.version}</span>
         </div>
       </div>
       <ConfirmDialog
