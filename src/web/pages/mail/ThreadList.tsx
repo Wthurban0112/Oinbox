@@ -87,7 +87,19 @@ export function ThreadList({
   const [recent, setRecent] = useState<string[]>(() => storageGet(RECENT_KEY, []));
   const [pickSnooze, setPickSnooze] = useState(false);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
-  const list = useMemo(() => q.data?.pages.flatMap((p) => p.threads) ?? [], [q.data]);
+  // Render strictly by unique thread_id (never group or merge threads by subject line).
+  const list = useMemo(() => {
+    const seen = new Set<number>();
+    const out: ThreadSummary[] = [];
+    for (const page of q.data?.pages ?? []) {
+      for (const t of page.threads) {
+        if (seen.has(t.id)) continue;
+        seen.add(t.id);
+        out.push(t);
+      }
+    }
+    return out;
+  }, [q.data]);
   const own = useMemo(() => ownAddresses(mailboxes), [mailboxes]);
   const mailboxById = useMemo(() => new Map(mailboxes.map((m) => [m.id, m] as const)), [mailboxes]);
   const labelsById = useMemo(() => new Map(mailboxes.flatMap((m) => m.labels.map((l) => [l.id, l] as const))), [mailboxes]);
