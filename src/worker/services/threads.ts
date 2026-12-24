@@ -8,7 +8,7 @@ import { badRequest, notFound } from '../lib/errors';
 import { storeFor } from '../storage';
 import type { Address } from '../mail/address';
 import { THREAD_FOLDERS, type Folder } from '../../shared/constants';
-import { ftsExpression, hasTextQuery, parseSearch } from '../../shared/search';
+import { parseSearch } from '../../shared/search';
 import { bumpState } from './mailboxes';
 
 export interface ThreadRow {
@@ -560,88 +560,133 @@ export async function deleteBlobs(env: Env, settings: AppSettings, raws: { raw_k
   if (r2.length) await (await storeFor(env, settings, 'r2'))?.delete(r2).catch(() => undefined);
 }
 
-export async function searchThreads(db: D1Database, mailboxIds: number[], query: string, limit = 50): Promise<ThreadSummary[]> {
+function escapeLike(raw: string): string {
+  return `%${raw.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`;
+}
+
+// Reliable case-insensitive global email search across subject, sender name/email, recipient emails,
+// snippet, and message body_text—including emails moved into custom_folders (excluding spam/trash
+// unless explicitly requested via in:spam, in:trash, in:anywhere, or in:all).
+export async function searchThreads(
+  db: D1Database,
+  mailboxIds: number[],
+  query: string,
+  limit = 50,
+  userId?: number,
+): Promise<ThreadSummary[]> {
   if (!mailboxIds.length) return [];
   const p = parseSearch(query);
   const filters: string[] = [];
   const params: (string | number)[] = [];
-  const folderFilter =
-    p.in && p.in !== 'anywhere' && p.in !== 'all'
-      ? p.in === 'sent'
-        ? 't.last_sent_at IS NOT NULL'
-        : p.in === 'drafts'
-          ? 't.draft_count > 0'
-          : (THREAD_FOLDERS as readonly string[]).includes(p.in)
-            ? `t.folder = '${p.in}'`
-            : null
-      : p.in === 'anywhere' || p.in === 'all'
-        ? null
-        : "t.folder NOT IN ('spam', 'trash')";
-  if (folderFilter) filters.push(folderFilter);
+
+  if (p.in && p.in !== 'anywhere' && p.in !== 'all') {
+    if (p.in === 'sent') {
+      filters.push('t.last_sent_at IS NOT NULL');
+    } else if (p.in === 'drafts') {
+      filters.push('t.draft_count > 0');
+    } else if ((THREAD_FOLDERS as readonly string[]).includes(p.in)) {
+      filters.push(`t.folder = '${p.in}'`);
+    } else if (userId !== undefined) {
+      // Allow searching inside a named custom folder via `in:<folder_name>`.
+      filters.push(
+        "t.folder NOT IN ('spam', 'trash') AND t.folder_id IN (SELECT cf.id FROM custom_folders cf WHERE cf.user_id = ? AND LOWER(cf.name) = LOWER(?))",
+      );
+      params.push(String(userId), p.in);
+    } else {
+      filters.push("t.folder NOT IN ('spam', 'trash')");
+    }
+  } else if (p.in !== 'anywhere' && p.in !== 'all') {
+    // Search all active folders: Inbox (folder_id IS NULL), custom_folders (folder_id IS NOT NULL), Archive, Sent, Drafts.
+    filters.push("t.folder NOT IN ('spam', 'trash')");
+  }
+
   if (p.isStarred) filters.push('t.starred = 1');
   if (p.isUnread === true) filters.push('t.unread_count > 0');
   if (p.isUnread === false) filters.push('t.unread_count = 0');
   if (p.hasAttachment) filters.push('t.has_attachments = 1');
   if (p.label.length) {
-    filters.push(`t.id IN (SELECT tl.thread_id FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE l.name IN (${placeholders(p.label.length)}) COLLATE NOCASE)`);
+    filters.push(
+      `t.id IN (SELECT tl.thread_id FROM thread_labels tl JOIN labels l ON l.id = tl.label_id WHERE l.name IN (${placeholders(p.label.length)}) COLLATE NOCASE)`,
+    );
     params.push(...p.label);
   }
 
-  if (!hasTextQuery(p)) {
-    const dateFilters: string[] = [];
-    const dateParams: number[] = [];
-    if (p.before) {
-      dateFilters.push('t.last_message_at < ?');
-      dateParams.push(p.before);
-    }
-    if (p.after) {
-      dateFilters.push('t.last_message_at >= ?');
-      dateParams.push(p.after);
-    }
-    const rows = await all<ThreadRow>(
-      db,
-      `SELECT ${COLUMNS.split(', ').map((c) => `t.${c}`).join(', ')} FROM threads t
-        WHERE t.mailbox_id IN (${placeholders(mailboxIds.length)}) AND t.message_count > 0 ${[...filters, ...dateFilters].map((f) => `AND ${f}`).join(' ')}
-        ORDER BY t.last_message_at DESC LIMIT ?`,
-      ...mailboxIds,
-      ...params,
-      ...dateParams,
-      limit,
-    );
-    return withLabels(db, rows);
-  }
-
-  const expr = ftsExpression(p);
-  if (!expr) return [];
-  const msgFilters: string[] = [];
-  const msgParams: number[] = [];
   if (p.before) {
-    msgFilters.push('m.sent_at < ?');
-    msgParams.push(p.before);
+    filters.push('t.last_message_at < ?');
+    params.push(p.before);
   }
   if (p.after) {
-    msgFilters.push('m.sent_at >= ?');
-    msgParams.push(p.after);
+    filters.push('t.last_message_at >= ?');
+    params.push(p.after);
   }
-  const hits = await all<{ thread_id: number; hit_at: number }>(
-    db,
-    `SELECT m.thread_id, MAX(m.sent_at) AS hit_at FROM messages_fts f JOIN messages m ON m.id = f.rowid
-      WHERE messages_fts MATCH ? AND m.mailbox_id IN (${placeholders(mailboxIds.length)}) ${msgFilters.map((f) => `AND ${f}`).join(' ')}
-      GROUP BY m.thread_id ORDER BY hit_at DESC LIMIT 200`,
-    expr,
-    ...mailboxIds,
-    ...msgParams,
-  );
-  if (!hits.length) return [];
+
+  // Cap terms/operators so bound parameters always stay comfortably under D1's 100-parameter limit.
+  const allTerms = [...p.terms, ...p.phrases].slice(0, 10);
+  const fromFilters = p.from.slice(0, 5);
+  const toFilters = p.to.slice(0, 5);
+  const subjectFilters = p.subject.slice(0, 5);
+  const excludeTerms = p.exclude.slice(0, 5);
+
+  const threadTextExpr = "LOWER(COALESCE(t.subject, '') || ' ' || COALESCE(t.snippet, '') || ' ' || COALESCE(t.participants, ''))";
+  const msgTextExpr =
+    "LOWER(COALESCE(m.subject, '') || ' ' || COALESCE(m.from_name, '') || ' ' || COALESCE(m.from_addr, '') || ' ' || COALESCE(m.to_addrs, '') || ' ' || COALESCE(m.cc_addrs, '') || ' ' || COALESCE(m.bcc_addrs, '') || ' ' || COALESCE(m.delivered_to, '') || ' ' || COALESCE(m.snippet, '') || ' ' || COALESCE(mb.text, ''))";
+
+  for (const term of allTerms) {
+    const pat = escapeLike(term);
+    filters.push(
+      `(${threadTextExpr} LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m LEFT JOIN message_bodies mb ON mb.message_id = m.id WHERE m.thread_id = t.id AND m.mailbox_id = t.mailbox_id AND ${msgTextExpr} LIKE ? ESCAPE '\\'))`,
+    );
+    params.push(pat, pat);
+  }
+
+  for (const ex of excludeTerms) {
+    const pat = escapeLike(ex);
+    filters.push(
+      `(${threadTextExpr} NOT LIKE ? ESCAPE '\\' AND NOT EXISTS (SELECT 1 FROM messages m LEFT JOIN message_bodies mb ON mb.message_id = m.id WHERE m.thread_id = t.id AND m.mailbox_id = t.mailbox_id AND ${msgTextExpr} LIKE ? ESCAPE '\\'))`,
+    );
+    params.push(pat, pat);
+  }
+
+  for (const fromVal of fromFilters) {
+    const pat = escapeLike(fromVal);
+    filters.push(
+      `EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.mailbox_id = t.mailbox_id AND LOWER(COALESCE(m.from_name, '') || ' ' || COALESCE(m.from_addr, '')) LIKE ? ESCAPE '\\')`,
+    );
+    params.push(pat);
+  }
+
+  for (const toVal of toFilters) {
+    const pat = escapeLike(toVal);
+    filters.push(
+      `EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.mailbox_id = t.mailbox_id AND LOWER(COALESCE(m.to_addrs, '') || ' ' || COALESCE(m.cc_addrs, '') || ' ' || COALESCE(m.bcc_addrs, '') || ' ' || COALESCE(m.delivered_to, '')) LIKE ? ESCAPE '\\')`,
+    );
+    params.push(pat);
+  }
+
+  for (const subjVal of subjectFilters) {
+    const pat = escapeLike(subjVal);
+    filters.push(
+      `(LOWER(COALESCE(t.subject, '')) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.mailbox_id = t.mailbox_id AND LOWER(COALESCE(m.subject, '')) LIKE ? ESCAPE '\\'))`,
+    );
+    params.push(pat, pat);
+  }
+
+  const countGuard = p.in === 'drafts' || p.in === 'anywhere' || p.in === 'all' ? '(t.message_count > 0 OR t.draft_count > 0)' : '(t.message_count > 0 OR t.draft_count > 0)';
+  const whereExtra = filters.length ? `AND ${filters.join(' AND ')}` : '';
   const rows = await all<ThreadRow>(
     db,
-    `SELECT ${COLUMNS.split(', ').map((c) => `t.${c}`).join(', ')} FROM threads t WHERE t.id IN (${placeholders(hits.length)}) ${filters.map((f) => `AND ${f}`).join(' ')}`,
-    ...hits.map((h) => h.thread_id),
+    `SELECT DISTINCT ${COLUMNS.split(', ').map((c) => `t.${c}`).join(', ')}
+       FROM threads t
+      WHERE t.mailbox_id IN (${placeholders(mailboxIds.length)})
+        AND ${countGuard}
+        ${whereExtra}
+      ORDER BY t.last_message_at DESC, t.id DESC
+      LIMIT ?`,
+    ...mailboxIds,
     ...params,
+    limit,
   );
-  const order = new Map(hits.map((h, i) => [h.thread_id, i]));
-  rows.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
-  return withLabels(db, rows.slice(0, limit));
+  return withLabels(db, rows);
 }
 
 // Cron: snoozed threads whose time has come return to the top of the inbox.

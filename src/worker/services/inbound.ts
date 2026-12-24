@@ -118,6 +118,7 @@ interface ThreadMatch {
 }
 
 export async function findThread(db: D1Database, mailboxId: number, p: ParsedMessage): Promise<ThreadMatch | null> {
+  // 1st Priority (Header Match): RFC In-Reply-To / References against existing messages in this mailbox.
   const ids = [...new Set([p.inReplyTo, ...p.references].filter((x): x is string => !!x))].slice(-50);
   if (ids.length) {
     const hit = await first<{ thread_id: number }>(
@@ -126,20 +127,97 @@ export async function findThread(db: D1Database, mailboxId: number, p: ParsedMes
       mailboxId,
       ...ids,
     );
-    if (hit) return first<ThreadMatch>(db, 'SELECT id, participants FROM threads WHERE id = ?', hit.thread_id);
+    if (hit) {
+      return first<ThreadMatch>(db, 'SELECT id, participants FROM threads WHERE id = ? AND mailbox_id = ?', hit.thread_id, mailboxId);
+    }
   }
-  // Fallback: same normalized subject and a shared participant within 30 days.
+
+  // 2nd Priority (Subject + Participant Match):
+  // Only group by normalized subject (Re:/Fwd: stripped) when the incoming sender's normalized email
+  // already exists as a participant (sender or recipient) on the candidate thread within this mailbox.
+  // Never match solely on the receiving mailbox's own address in To/CC, which would merge unrelated senders.
   const norm = normalizeSubject(p.subject);
-  if (norm.length < 3) return null;
+  const senderEmail = normalizeAddress(p.from.address);
+  if (norm.length < 3 || !senderEmail) return null;
+
   const candidates = await all<ThreadMatch>(
     db,
-    'SELECT id, participants FROM threads WHERE mailbox_id = ? AND subject_norm = ? AND last_message_at > ? ORDER BY last_message_at DESC LIMIT 5',
+    'SELECT id, participants FROM threads WHERE mailbox_id = ? AND subject_norm = ? AND last_message_at > ? ORDER BY last_message_at DESC LIMIT 10',
     mailboxId,
     norm,
     Date.now() - 30 * DAY,
   );
-  const people = new Set([p.from, ...p.to, ...p.cc].map((a) => a.address));
-  return candidates.find((t) => parseJson<Address[]>(t.participants, []).some((a) => people.has(a.address))) ?? null;
+  if (!candidates.length) return null;
+
+  const candidateIds = candidates.map((c) => c.id);
+  const [msgRows, ownRows] = await Promise.all([
+    all<{ thread_id: number; from_addr: string; to_addrs: string; cc_addrs: string; reply_to: string | null }>(
+      db,
+      `SELECT thread_id, from_addr, to_addrs, cc_addrs, reply_to
+         FROM messages
+        WHERE mailbox_id = ? AND thread_id IN (${placeholders(candidateIds.length)})`,
+      mailboxId,
+      ...candidateIds,
+    ),
+    all<{ address: string }>(db, 'SELECT address FROM addresses WHERE mailbox_id = ?', mailboxId),
+  ]);
+
+  const ownSet = new Set(ownRows.map((r) => normalizeAddress(r.address)).filter(Boolean));
+  const participantsByThread = new Map<number, Set<string>>();
+  for (const c of candidates) {
+    const set = new Set<string>();
+    for (const a of parseJson<Address[]>(c.participants, [])) {
+      const addr = normalizeAddress(a.address);
+      if (addr) set.add(addr);
+    }
+    participantsByThread.set(c.id, set);
+  }
+  for (const m of msgRows) {
+    const set = participantsByThread.get(m.thread_id);
+    if (!set) continue;
+    const fromAddr = normalizeAddress(m.from_addr);
+    if (fromAddr) set.add(fromAddr);
+    for (const a of parseJson<Address[]>(m.to_addrs, [])) {
+      const addr = normalizeAddress(a.address);
+      if (addr) set.add(addr);
+    }
+    for (const a of parseJson<Address[]>(m.cc_addrs, [])) {
+      const addr = normalizeAddress(a.address);
+      if (addr) set.add(addr);
+    }
+    const rt = parseJson<Address | null>(m.reply_to, null);
+    if (rt?.address) {
+      const addr = normalizeAddress(rt.address);
+      if (addr) set.add(addr);
+    }
+  }
+
+  // If the incoming From is an external address (normal inbound mail), require that exact sender
+  // to already appear as a sender or recipient on the candidate thread.
+  if (!ownSet.has(senderEmail)) {
+    return candidates.find((c) => participantsByThread.get(c.id)?.has(senderEmail)) ?? null;
+  }
+
+  // Edge case: incoming message claims From = one of this mailbox's own addresses (e.g., website
+  // contact form). Require a shared external participant (Reply-To / To / CC) so distinct leads
+  // submitting the same form subject still stay in separate threads.
+  const incomingExternal = new Set(
+    [p.replyTo, ...p.to, ...p.cc]
+      .filter((a): a is Address => !!a?.address)
+      .map((a) => normalizeAddress(a.address))
+      .filter((addr) => addr && !ownSet.has(addr)),
+  );
+  if (!incomingExternal.size) return null;
+  return (
+    candidates.find((c) => {
+      const existing = participantsByThread.get(c.id);
+      if (!existing) return false;
+      for (const ext of incomingExternal) {
+        if (existing.has(ext)) return true;
+      }
+      return false;
+    }) ?? null
+  );
 }
 
 // Senders in order of appearance, most recent last, at most 8.
