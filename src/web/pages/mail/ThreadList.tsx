@@ -98,7 +98,35 @@ export function ThreadList({
   const sentinel = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
 
-  useEffect(() => setSearch(query), [query]);
+  const searchTimerRef = useRef<number | null>(null);
+  const lastQueryRef = useRef(query.trim());
+
+  useEffect(() => {
+    setSearch(query);
+    lastQueryRef.current = query.trim();
+  }, [query]);
+
+  // Debounced live search as the user types (without blurring the input or firing on bare operators like "from:").
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (trimmed === lastQueryRef.current) return;
+    if (/(?:^|\s)(?:from|to|subject|in|label|before|after|older|newer|has|is):$/i.test(trimmed)) return;
+    if (!trimmed && view !== 'search') return;
+
+    if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = window.setTimeout(() => {
+      searchTimerRef.current = null;
+      lastQueryRef.current = trimmed;
+      onSearch(trimmed);
+    }, trimmed ? 280 : 120);
+
+    return () => {
+      if (searchTimerRef.current) {
+        window.clearTimeout(searchTimerRef.current);
+        searchTimerRef.current = null;
+      }
+    };
+  }, [search, view, onSearch]);
 
   // Infinite scroll.
   useEffect(() => {
@@ -117,12 +145,17 @@ export function ThreadList({
   }, [focusIndex]);
 
   const runSearch = (text: string) => {
+    if (searchTimerRef.current) {
+      window.clearTimeout(searchTimerRef.current);
+      searchTimerRef.current = null;
+    }
     const t = text.trim();
     if (t) {
       const next = [t, ...recent.filter((r) => r !== t)].slice(0, 5);
       setRecent(next);
       storageSet(RECENT_KEY, next);
     }
+    lastQueryRef.current = t;
     setSearchOpen(false);
     searchRef.current?.blur();
     onSearch(t);
@@ -192,9 +225,14 @@ export function ThreadList({
               className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-faint md:text-[13px]"
               onKeyDown={(e) => {
                 if (e.key === 'Escape') {
+                  if (searchTimerRef.current) {
+                    window.clearTimeout(searchTimerRef.current);
+                    searchTimerRef.current = null;
+                  }
+                  lastQueryRef.current = '';
                   setSearch('');
                   (e.target as HTMLInputElement).blur();
-                  if (query) onSearch('');
+                  if (query || view === 'search') onSearch('');
                 }
               }}
             />
@@ -204,6 +242,11 @@ export function ThreadList({
                 className="grid h-[22px] w-[22px] place-items-center rounded-[5px] bg-surface-2 text-faint hover:text-fg"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
+                  if (searchTimerRef.current) {
+                    window.clearTimeout(searchTimerRef.current);
+                    searchTimerRef.current = null;
+                  }
+                  lastQueryRef.current = '';
                   setSearch('');
                   onSearch('');
                 }}

@@ -125,6 +125,10 @@ async function mailboxScope(c: Context<AppBindings>, param: string | undefined):
 mail.get('/threads', async (c) => {
   const user = currentUser(c);
   const mailboxIds = await mailboxScope(c, c.req.query('mailbox'));
+  const q = (c.req.query('q') ?? '').trim().slice(0, 500);
+  if (q) {
+    return c.json({ threads: await searchThreads(c.env.DB, mailboxIds, q, 50, user.id), nextCursor: null });
+  }
   const view = (c.req.query('view') ?? 'inbox') as Folder | 'label' | 'folder' | 'scheduled' | 'assigned';
   if (![...FOLDERS, 'label', 'folder', 'scheduled', 'assigned'].includes(view)) throw badRequest('Unknown view.');
   const labelId = c.req.query('label') ? Number(c.req.query('label')) : undefined;
@@ -368,8 +372,9 @@ mail.post('/messages/:id/unsubscribe', async (c) => {
 mail.get('/search', async (c) => {
   const q = (c.req.query('q') ?? '').slice(0, 500);
   if (!q.trim()) return c.json({ threads: [] });
+  const user = currentUser(c);
   const mailboxIds = await mailboxScope(c, c.req.query('mailbox'));
-  return c.json({ threads: await searchThreads(c.env.DB, mailboxIds, q) });
+  return c.json({ threads: await searchThreads(c.env.DB, mailboxIds, q, 50, user.id) });
 });
 
 mail.get('/contacts', async (c) => {

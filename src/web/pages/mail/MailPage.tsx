@@ -300,12 +300,21 @@ function MailApp() {
     return () => window.removeEventListener('pagehide', flush);
   }, []);
 
+  const lastViewRef = useRef<string>('inbox');
+  useEffect(() => {
+    if (view && view !== 'search') lastViewRef.current = view;
+  }, [view]);
+
   const onSearch = useCallback(
     (q: string) => {
-      if (q.trim()) navigate(`/mail/${mailboxParam}/search?q=${encodeURIComponent(q.trim())}`);
-      else navigate(`/mail/${mailboxParam}/inbox`);
+      const clean = q.trim();
+      if (clean) {
+        navigate(`/mail/${mailboxParam}/search?q=${encodeURIComponent(clean)}`, { replace: view === 'search' });
+      } else {
+        navigate(`/mail/${mailboxParam}/${lastViewRef.current || 'inbox'}`);
+      }
     },
-    [mailboxParam, navigate],
+    [mailboxParam, navigate, view],
   );
 
   // Keyboard shortcuts (Ctrl/⌘ K is in the app shell).
