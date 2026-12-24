@@ -3,6 +3,11 @@ import { env } from 'cloudflare:test';
 import { useFakeApis } from '../helpers/fake';
 import { Client, deliver, email, setupInstance } from '../helpers/client';
 import { ensureFolderTables } from '../../src/folders/schema';
+import {
+  ensureCrossSenderThreadsSplit,
+  SPLIT_MIGRATION_NAME,
+  splitCrossSenderThreads,
+} from '../../src/worker/services/thread-repair';
 
 const fakes = useFakeApis();
 
@@ -283,4 +288,216 @@ describe('Participant-aware inbound threading & global email search', () => {
     expect((await bob.get('/api/threads?mailbox=all&q=kweinc')).threads).toHaveLength(0);
     expect(await bob.status('GET', `/api/search?mailbox=${box1.id}&q=concrete`)).toBe(404);
   });
+
+  it('never merges shared-relay contact form submissions from different Reply-To leads sharing the same subject', async () => {
+    const admin = new Client();
+    await setupInstance(admin);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Two distinct leads submitting a website contact form sent via a shared relay address
+    await deliver(
+      email({
+        from: 'Website Forms <noreply@formrelay.test>',
+        to: 'admin@example.com',
+        subject: 'New Quote Inquiry',
+        messageId: 'form-1@formrelay.test',
+        extra: 'Reply-To: Lead One <lead1@alpha.test>',
+        body: 'Hi, I need a driveway quote.',
+      }),
+      { from: 'noreply@formrelay.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({
+        from: 'Website Forms <noreply@formrelay.test>',
+        to: 'admin@example.com',
+        subject: 'New Quote Inquiry',
+        messageId: 'form-2@formrelay.test',
+        extra: 'Reply-To: Lead Two <lead2@beta.test>',
+        body: 'Hi, I need a retaining wall estimate.',
+      }),
+      { from: 'noreply@formrelay.test', to: 'admin@example.com' },
+    );
+
+    const inbox = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    const quoteThreads = (inbox.threads as Array<{ id: number; subject: string; messageCount: number }>).filter(
+      (t) => t.subject === 'New Quote Inquiry',
+    );
+    expect(quoteThreads).toHaveLength(2);
+    expect(quoteThreads.every((t) => t.messageCount === 1)).toBe(true);
+  });
+
+  it('safely and idempotently splits already-merged cross-sender threads in D1 while preserving folder_id, labels, is_read, created_at, and legitimate multi-party threads', async () => {
+    const admin = new Client();
+    const { domainId } = await setupInstance(admin);
+    await connectResend(admin, domainId);
+    await ensureFolderTables(env.DB);
+    const [box] = await admin.get('/api/mailboxes');
+
+    // Deliver three unrelated inquiries from Alice, Bob, and Carol (currently separate threads)
+    await deliver(
+      email({
+        from: 'Alice <alice@alpha.test>',
+        to: 'admin@example.com',
+        subject: 'Inquiry',
+        messageId: 'alice-inq-1@alpha.test',
+        body: 'Alice asking for a quote.',
+      }),
+      { from: 'alice@alpha.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({
+        from: 'Bob <bob@beta.test>',
+        to: 'admin@example.com',
+        subject: 'Inquiry',
+        messageId: 'bob-inq-1@beta.test',
+        body: 'Bob asking about availability.',
+      }),
+      { from: 'bob@beta.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({
+        from: 'Carol <carol@gamma.test>',
+        to: 'admin@example.com',
+        subject: 'Inquiry',
+        messageId: 'carol-inq-1@gamma.test',
+        body: 'Carol asking about pricing.',
+      }),
+      { from: 'carol@gamma.test', to: 'admin@example.com' },
+    );
+
+    // Reply to Alice so Alice has a real 2-message conversation (in + out)
+    const initialList = (await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`)).threads as Array<{
+      id: number;
+      participants: Array<{ address: string }>;
+    }>;
+    const aliceThread = initialList.find((t) => t.participants.some((p) => p.address === 'alice@alpha.test'))!;
+    const bobThread = initialList.find((t) => t.participants.some((p) => p.address === 'bob@beta.test'))!;
+    const carolThread = initialList.find((t) => t.participants.some((p) => p.address === 'carol@gamma.test'))!;
+
+    const aliceDetail = await admin.get(`/api/threads/${aliceThread.id}`);
+    const aliceMsgId = aliceDetail.messages[0].id as number;
+    const aliceReplyDraft = await admin.post('/api/drafts', {
+      mailboxId: box.id,
+      from: 'admin@example.com',
+      to: [{ name: 'Alice', address: 'alice@alpha.test' }],
+      subject: 'Re: Inquiry',
+      text: 'Happy to quote your project, Alice!',
+      replyToMessageId: aliceMsgId,
+    });
+    await admin.post(`/api/drafts/${aliceReplyDraft.id}/send`, {});
+
+    // Mark Alice's inbound message as read, leave Bob & Carol unread
+    await env.DB.prepare('UPDATE messages SET is_read = 1 WHERE id = ?').bind(aliceMsgId).run();
+
+    // Move Alice's thread into a custom folder AND attach a label
+    const { folder } = await admin.post('/api/folders', { mailboxId: box.id, name: 'Leads', color: '#10b981' });
+    const label = await admin.post(`/api/mailboxes/${box.id}/labels`, { name: 'Priority', color: 'amber' });
+    await admin.post('/api/folders/move', { threadIds: [aliceThread.id], folderId: folder.id });
+    await admin.post('/api/threads/actions', { threadIds: [aliceThread.id], action: 'label', labelId: label.id });
+
+    // Record original Bob & Carol message created_at timestamps to verify zero mutation
+    const bobOrig = await env.DB.prepare('SELECT id, created_at, is_read FROM messages WHERE thread_id = ?')
+      .bind(bobThread.id)
+      .first<{ id: number; created_at: number; is_read: number }>();
+    const carolOrig = await env.DB.prepare('SELECT id, created_at, is_read FROM messages WHERE thread_id = ?')
+      .bind(carolThread.id)
+      .first<{ id: number; created_at: number; is_read: number }>();
+
+    // Simulate legacy pre-fix D1 state: force Bob's and Carol's messages into Alice's thread_id
+    await env.DB.batch([
+      env.DB.prepare('UPDATE messages SET thread_id = ? WHERE thread_id IN (?, ?)').bind(aliceThread.id, bobThread.id, carolThread.id),
+      env.DB.prepare('DELETE FROM threads WHERE id IN (?, ?)').bind(bobThread.id, carolThread.id),
+      env.DB.prepare('UPDATE threads SET message_count = 4, unread_count = 2 WHERE id = ?').bind(aliceThread.id),
+    ]);
+
+    // Also create a legitimate 2-sender CC conversation (Dave + Erin linked via In-Reply-To & CC) that must NOT be split
+    await deliver(
+      email({
+        from: 'Dave <dave@team.test>',
+        to: 'admin@example.com',
+        extra: 'Cc: Erin <erin@team.test>',
+        subject: 'Joint Project',
+        messageId: 'joint-1@team.test',
+        body: 'Looping in Erin.',
+      }),
+      { from: 'dave@team.test', to: 'admin@example.com' },
+    );
+    await deliver(
+      email({
+        from: 'Erin <erin@team.test>',
+        to: 'admin@example.com, Dave <dave@team.test>',
+        subject: 'Re: Joint Project',
+        messageId: 'joint-2@team.test',
+        inReplyTo: 'joint-1@team.test',
+        body: 'Thanks Dave, confirming I am in.',
+      }),
+      { from: 'erin@team.test', to: 'admin@example.com' },
+    );
+
+    // Clear migration flag so ensureCrossSenderThreadsSplit executes cleanly as it would on first live deploy
+    await env.DB.prepare('DELETE FROM d1_migrations WHERE name = ?').bind(SPLIT_MIGRATION_NAME).run();
+
+    const firstRun = await ensureCrossSenderThreadsSplit(env.DB);
+    expect(firstRun.skippedAlreadyApplied).toBe(false);
+    expect(firstRun.splitThreads).toBe(1);
+    expect(firstRun.createdThreads).toBe(2);
+
+    // Verify the Leads custom folder now contains 3 distinct Inquiry threads (Alice, Bob, Carol), all with Priority label
+    const leadsView = await admin.get(`/api/threads?mailbox=${box.id}&view=folder&folder=${encodeURIComponent(folder.id)}`);
+    const leadsThreads = leadsView.threads as Array<{
+      id: number;
+      folderId: string | null;
+      messageCount: number;
+      unreadCount: number;
+      labels: number[];
+      participants: Array<{ address: string }>;
+    }>;
+    expect(leadsThreads).toHaveLength(3);
+    for (const t of leadsThreads) {
+      expect(t.folderId).toBe(folder.id);
+      expect(t.labels).toContain(label.id);
+    }
+
+    const aliceSplit = leadsThreads.find((t) => t.id === aliceThread.id)!;
+    const bobSplit = leadsThreads.find((t) => t.participants.some((p) => p.address === 'bob@beta.test'))!;
+    const carolSplit = leadsThreads.find((t) => t.participants.some((p) => p.address === 'carol@gamma.test'))!;
+
+    expect(aliceSplit.messageCount).toBe(2);
+    expect(aliceSplit.unreadCount).toBe(0);
+    expect(bobSplit.messageCount).toBe(1);
+    expect(bobSplit.unreadCount).toBe(1);
+    expect(carolSplit.messageCount).toBe(1);
+    expect(carolSplit.unreadCount).toBe(1);
+
+    // Verify Bob's and Carol's message bodies, created_at, and is_read were completely preserved
+    const bobAfter = await admin.get(`/api/threads/${bobSplit.id}`);
+    expect(bobAfter.messages).toHaveLength(1);
+    expect(bobAfter.messages[0].id).toBe(bobOrig!.id);
+    expect(bobAfter.messages[0].text).toContain('Bob asking about availability.');
+    expect(bobAfter.messages[0].isRead).toBe(false);
+    const bobRowAfter = await env.DB.prepare('SELECT created_at FROM messages WHERE id = ?').bind(bobOrig!.id).first<{ created_at: number }>();
+    expect(bobRowAfter?.created_at).toBe(bobOrig!.created_at);
+
+    const carolAfter = await admin.get(`/api/threads/${carolSplit.id}`);
+    expect(carolAfter.messages).toHaveLength(1);
+    expect(carolAfter.messages[0].id).toBe(carolOrig!.id);
+    expect(carolAfter.messages[0].text).toContain('Carol asking about pricing.');
+
+    // Verify Dave + Erin's legitimate CC conversation stayed intact as ONE 2-message thread
+    const inboxAfter = await admin.get(`/api/threads?mailbox=${box.id}&view=inbox`);
+    const jointThreads = (inboxAfter.threads as Array<{ subject: string; messageCount: number }>).filter(
+      (t) => t.subject === 'Joint Project',
+    );
+    expect(jointThreads).toHaveLength(1);
+    expect(jointThreads[0].messageCount).toBe(2);
+
+    // Verify strict idempotency: running both splitCrossSenderThreads and ensureCrossSenderThreadsSplit again is a no-op
+    const secondDirect = await splitCrossSenderThreads(env.DB);
+    expect(secondDirect.splitThreads).toBe(0);
+    expect(secondDirect.createdThreads).toBe(0);
+
+    const secondStartup = await ensureCrossSenderThreadsSplit(env.DB);
+    expect(secondStartup.skippedAlreadyApplied).toBe(true);
+  });
 });
+

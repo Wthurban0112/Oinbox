@@ -5,6 +5,7 @@ import { ensureCrmTables } from '../../crm/schema';
 import { ensureKnowledgeTables } from '../../knowledge/schema';
 import { ensureFolderTables } from '../../folders/schema';
 import { ensureBrandingTables } from '../../branding/schema';
+import { ensureCrossSenderThreadsSplit } from '../services/thread-repair';
 
 // Applies the bundled D1 migrations from inside the Worker, so a deploy works whichever command
 // built it (the Deploy button's `npm run deploy`, the dashboard's plain `npx wrangler deploy`, or
@@ -36,6 +37,7 @@ export function ensureMigrated(db: D1Database): Promise<void> {
     .then(() => ensureKnowledgeTables(db))
     .then(() => ensureFolderTables(db))
     .then(() => ensureBrandingTables(db))
+    .then(() => ensureCrossSenderThreadsSplit(db))
     .then(
       () => undefined,
       (e) => {

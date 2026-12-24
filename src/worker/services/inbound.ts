@@ -151,9 +151,9 @@ export async function findThread(db: D1Database, mailboxId: number, p: ParsedMes
 
   const candidateIds = candidates.map((c) => c.id);
   const [msgRows, ownRows] = await Promise.all([
-    all<{ thread_id: number; from_addr: string; to_addrs: string; cc_addrs: string; reply_to: string | null }>(
+    all<{ thread_id: number; direction: string; from_addr: string; to_addrs: string; cc_addrs: string; reply_to: string | null }>(
       db,
-      `SELECT thread_id, from_addr, to_addrs, cc_addrs, reply_to
+      `SELECT thread_id, direction, from_addr, to_addrs, cc_addrs, reply_to
          FROM messages
         WHERE mailbox_id = ? AND thread_id IN (${placeholders(candidateIds.length)})`,
       mailboxId,
@@ -165,44 +165,61 @@ export async function findThread(db: D1Database, mailboxId: number, p: ParsedMes
   const ownSet = new Set(ownRows.map((r) => normalizeAddress(r.address)).filter(Boolean));
   const participantsByThread = new Map<number, Set<string>>();
   for (const c of candidates) {
-    const set = new Set<string>();
-    for (const a of parseJson<Address[]>(c.participants, [])) {
-      const addr = normalizeAddress(a.address);
-      if (addr) set.add(addr);
-    }
-    participantsByThread.set(c.id, set);
+    participantsByThread.set(c.id, new Set<string>());
   }
   for (const m of msgRows) {
     const set = participantsByThread.get(m.thread_id);
     if (!set) continue;
     const fromAddr = normalizeAddress(m.from_addr);
-    if (fromAddr) set.add(fromAddr);
+    const rt = parseJson<Address | null>(m.reply_to, null);
+    const replyToAddr = rt?.address ? normalizeAddress(rt.address) : '';
+    if (m.direction === 'in' && replyToAddr && replyToAddr !== fromAddr && !ownSet.has(replyToAddr)) {
+      // Shared form/relay notifier: track the real human Reply-To, not the shared relay From address.
+      set.add(replyToAddr);
+    } else {
+      if (fromAddr && !ownSet.has(fromAddr)) set.add(fromAddr);
+      if (replyToAddr && !ownSet.has(replyToAddr)) set.add(replyToAddr);
+    }
     for (const a of parseJson<Address[]>(m.to_addrs, [])) {
       const addr = normalizeAddress(a.address);
-      if (addr) set.add(addr);
+      if (addr && !ownSet.has(addr)) set.add(addr);
     }
     for (const a of parseJson<Address[]>(m.cc_addrs, [])) {
       const addr = normalizeAddress(a.address);
-      if (addr) set.add(addr);
-    }
-    const rt = parseJson<Address | null>(m.reply_to, null);
-    if (rt?.address) {
-      const addr = normalizeAddress(rt.address);
-      if (addr) set.add(addr);
+      if (addr && !ownSet.has(addr)) set.add(addr);
     }
   }
 
-  // If the incoming From is an external address (normal inbound mail), require that exact sender
-  // to already appear as a sender or recipient on the candidate thread.
-  if (!ownSet.has(senderEmail)) {
-    return candidates.find((c) => participantsByThread.get(c.id)?.has(senderEmail)) ?? null;
+  // Fallback to thread.participants only if a candidate thread had no messages loaded yet.
+  for (const c of candidates) {
+    const set = participantsByThread.get(c.id);
+    if (set && set.size === 0) {
+      for (const a of parseJson<Address[]>(c.participants, [])) {
+        const addr = normalizeAddress(a.address);
+        if (addr && !ownSet.has(addr)) set.add(addr);
+      }
+    }
   }
 
-  // Edge case: incoming message claims From = one of this mailbox's own addresses (e.g., website
-  // contact form). Require a shared external participant (Reply-To / To / CC) so distinct leads
-  // submitting the same form subject still stay in separate threads.
+  // Resolve the incoming message's effective external sender identity.
+  // When Reply-To differs from From (e.g. website contact forms / lead relays), match on Reply-To
+  // so distinct leads submitting the same form subject never merge into one thread.
+  const replyToEmail = p.replyTo?.address ? normalizeAddress(p.replyTo.address) : '';
+  const effectiveSender =
+    replyToEmail && replyToEmail !== senderEmail && !ownSet.has(replyToEmail)
+      ? replyToEmail
+      : senderEmail;
+
+  // Normal inbound mail from an external sender: require that exact external sender to already
+  // be an external participant (sender or recipient) on the candidate thread.
+  if (!ownSet.has(effectiveSender)) {
+    return candidates.find((c) => participantsByThread.get(c.id)?.has(effectiveSender)) ?? null;
+  }
+
+  // Edge case: incoming message claims From = one of this mailbox's own addresses without a
+  // distinct Reply-To. Require a shared external participant (To / CC) so unrelated emails stay separate.
   const incomingExternal = new Set(
-    [p.replyTo, ...p.to, ...p.cc]
+    [...p.to, ...p.cc]
       .filter((a): a is Address => !!a?.address)
       .map((a) => normalizeAddress(a.address))
       .filter((addr) => addr && !ownSet.has(addr)),
