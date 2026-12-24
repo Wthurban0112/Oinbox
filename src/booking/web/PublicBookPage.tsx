@@ -16,6 +16,7 @@ import {
 } from '../shared/types';
 import { parseNamedRecipientString, type NamedRecipientInput } from '../shared/recipients';
 import { sanitizeBookingDescriptionClient } from './descriptionHtml';
+import { useBookingTrackingScripts } from './useTrackingScripts';
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -111,6 +112,8 @@ export default function PublicBookPage({ portalDomain }: { portalDomain?: string
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
   const [confirmed, setConfirmed] = useState<BookingConfirmation | null>(null);
+
+  useBookingTrackingScripts(info?.trackingScript);
 
   const apiBasePath = useMemo(() => {
     if (portalDomain && !username) {

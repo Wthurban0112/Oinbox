@@ -7,11 +7,35 @@ import { handleScheduled } from './cron';
 import { logError } from './lib/log';
 import { ensureMigrated } from './db/migrate';
 import { setConfiguredAppName } from './db/settings';
-import { handleBookingsSubdomainRequest } from '../booking/worker/subdomain';
+import {
+  handleBookingsSubdomainRequest,
+  isPublicBookingPageRequest,
+  PUBLIC_BOOKING_CSP,
+} from '../booking/worker/subdomain';
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     setConfiguredAppName(env.APP_NAME);
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/')) {
+      return app.fetch(request, env, ctx);
+    }
+    if (env.ASSETS) {
+      const assetRes = await env.ASSETS.fetch(request);
+      if (isPublicBookingPageRequest(request)) {
+        const ct = (assetRes.headers.get('content-type') ?? '').toLowerCase();
+        if (ct.includes('text/html')) {
+          const headers = new Headers(assetRes.headers);
+          headers.set('Content-Security-Policy', PUBLIC_BOOKING_CSP);
+          return new Response(assetRes.body, {
+            status: assetRes.status,
+            statusText: assetRes.statusText,
+            headers,
+          });
+        }
+      }
+      return assetRes;
+    }
     const subRes = await handleBookingsSubdomainRequest(request, env);
     if (subRes) return subRes;
     return app.fetch(request, env, ctx);

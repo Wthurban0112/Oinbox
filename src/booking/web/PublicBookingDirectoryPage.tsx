@@ -8,6 +8,7 @@ import { Badge, Card, PageSpinner } from '../../web/components/ui/misc';
 import { LogoMark } from '../../web/components/Logo';
 import { BOOKING_LOCATION_LABELS, type BookingLocationType, type PublicBookingDirectory } from '../shared/types';
 import { descriptionToPlainPreview } from './descriptionHtml';
+import { useBookingTrackingScripts } from './useTrackingScripts';
 
 function LocationIcon({ type }: { type: BookingLocationType }) {
   if (type === 'phone') return <Phone className="h-3.5 w-3.5 shrink-0 text-faint" />;
@@ -19,6 +20,8 @@ export default function PublicBookingDirectoryPage({ domain }: { domain: string 
   const [dir, setDir] = useState<PublicBookingDirectory | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+
+  useBookingTrackingScripts(dir?.trackingScript);
 
   useEffect(() => {
     let alive = true;

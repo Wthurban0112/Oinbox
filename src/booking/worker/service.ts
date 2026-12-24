@@ -34,6 +34,7 @@ import {
 } from '../shared/types';
 import { formatPersonalGreeting, parseNamedRecipientString, type NamedRecipientInput } from '../shared/recipients';
 import { descriptionHtmlToPlainText } from '../shared/description';
+import { resolveEffectiveTrackingScript, validateAndNormalizeTrackingScript } from '../shared/tracking';
 import { logActivity } from '../../activity/logger';
 import { renderBrandedEmailHeaderHtml, resolveDomainBrandForMailbox } from '../../branding/service';
 import { saveNewRecipientsToCrm } from '../../crm/service';
@@ -73,6 +74,7 @@ interface EventTypeRow {
   company_sender_prefix?: string | null;
   attachments_json?: string;
   linked_signature_template_id?: string | null;
+  tracking_script?: string | null;
   created_at: number;
 }
 
@@ -665,12 +667,14 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       bookings_hostname: string | null;
       mailbox_address: string;
       mailbox_brand_label: string | null;
+      mailbox_tracking_script: string | null;
       host_name: string;
     }
   >(
     db,
     `SELECT et.*, m.domain_id AS domain_id, d.bookings_hostname AS bookings_hostname,
             m.address AS mailbox_address, m.brand_label AS mailbox_brand_label,
+            m.booking_tracking_script AS mailbox_tracking_script,
             COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name
        FROM booking_event_types et
        JOIN mailboxes m ON m.id = et.mailbox_id
@@ -753,6 +757,8 @@ export async function listEventTypes(env: Env, user: SessionUser): Promise<Booki
       attachments: parseAttachmentsJson(r.attachments_json),
       linkedSignatureTemplateId: linkedTitle ? linkedId : null,
       linkedSignatureTemplateTitle: linkedTitle,
+      trackingScript: r.tracking_script?.trim() || null,
+      mailboxTrackingScript: r.mailbox_tracking_script?.trim() || null,
       upcomingCount: countMap.get(r.id) ?? 0,
       bookingPath: publicBookingPath(username, r.slug),
       bookingUrl: formatEventBookingUrl({
@@ -782,6 +788,7 @@ export async function createEventType(
     senderMode?: BookingSenderMode;
     companySenderPrefix?: string;
     linkedSignatureTemplateId?: string | null;
+    trackingScript?: string | null;
     timezone?: string;
   },
 ): Promise<BookingEventType> {
@@ -805,14 +812,22 @@ export async function createEventType(
   const companySenderPrefix = sanitizeCompanySenderPrefix(input.companySenderPrefix);
   const cleanDescription = await sanitizeBookingDescription(input.description);
   const linkedTemplateId = await resolveLinkedSignatureTemplateId(db, user.id, input.linkedSignatureTemplateId);
+  let cleanTrackingScript: string | null = null;
+  if (input.trackingScript !== undefined) {
+    try {
+      cleanTrackingScript = validateAndNormalizeTrackingScript(input.trackingScript);
+    } catch (e) {
+      throw badRequest(e instanceof Error ? e.message : 'Invalid tracking script.');
+    }
+  }
   const id = newId();
   const now = Date.now();
 
   await run(
     db,
     `INSERT INTO booking_event_types
-      (id, user_id, mailbox_id, slug, title, description, duration_minutes, location_type, location_value, is_active, sender_mode, company_sender_prefix, attachments_json, linked_signature_template_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+      (id, user_id, mailbox_id, slug, title, description, duration_minutes, location_type, location_value, is_active, sender_mode, company_sender_prefix, attachments_json, linked_signature_template_id, tracking_script, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
     id,
     user.id,
     mailboxId,
@@ -826,6 +841,7 @@ export async function createEventType(
     senderMode,
     companySenderPrefix,
     linkedTemplateId,
+    cleanTrackingScript,
     now,
   );
 
@@ -858,6 +874,7 @@ export async function updateEventType(
     senderMode?: BookingSenderMode;
     companySenderPrefix?: string;
     linkedSignatureTemplateId?: string | null;
+    trackingScript?: string | null;
   },
 ): Promise<BookingEventType> {
   const db = env.DB;
@@ -896,12 +913,20 @@ export async function updateEventType(
     patch.linkedSignatureTemplateId !== undefined
       ? await resolveLinkedSignatureTemplateId(db, user.id, patch.linkedSignatureTemplateId)
       : (existing.linked_signature_template_id ?? null);
+  let cleanTrackingScript: string | null = existing.tracking_script ?? null;
+  if (patch.trackingScript !== undefined) {
+    try {
+      cleanTrackingScript = validateAndNormalizeTrackingScript(patch.trackingScript);
+    } catch (e) {
+      throw badRequest(e instanceof Error ? e.message : 'Invalid tracking script.');
+    }
+  }
 
   await run(
     db,
     `UPDATE booking_event_types
         SET mailbox_id = ?, slug = ?, title = ?, description = ?, duration_minutes = ?,
-            location_type = ?, location_value = ?, is_active = ?, sender_mode = ?, company_sender_prefix = ?, linked_signature_template_id = ?
+            location_type = ?, location_value = ?, is_active = ?, sender_mode = ?, company_sender_prefix = ?, linked_signature_template_id = ?, tracking_script = ?
       WHERE id = ? AND user_id = ?`,
     mailboxId,
     slug,
@@ -914,6 +939,7 @@ export async function updateEventType(
     senderMode,
     companySenderPrefix,
     linkedTemplateId,
+    cleanTrackingScript,
     id,
     user.id,
   );
@@ -1026,6 +1052,7 @@ interface ResolvedPublicEvent extends EventTypeRow {
   mailbox_address: string;
   mailbox_display_name?: string | null;
   mailbox_brand_label?: string | null;
+  mailbox_tracking_script?: string | null;
   host_name: string;
   user_name?: string | null;
   user_email: string;
@@ -1037,6 +1064,7 @@ async function resolvePublicEvent(db: D1Database, username: string, slug: string
   const candidates = await all<ResolvedPublicEvent>(
     db,
     `SELECT et.*, m.address AS mailbox_address, m.display_name AS mailbox_display_name, m.brand_label AS mailbox_brand_label,
+            m.booking_tracking_script AS mailbox_tracking_script,
             COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
             u.name AS user_name, u.email AS user_email
        FROM booking_event_types et
@@ -1074,6 +1102,7 @@ export async function getPublicEventType(env: Env, username: string, slug: strin
     instanceName: settings.instanceName,
     brandName: brand.companyName,
     brandLogoUrl: brand.logoPath,
+    trackingScript: resolveEffectiveTrackingScript(ev.tracking_script, ev.mailbox_tracking_script),
   };
 }
 
@@ -2946,6 +2975,7 @@ export async function getPublicBookingDirectory(env: Env, domainName: string): P
   const rows = await all<ResolvedPublicEvent & { brand_label?: string | null }>(
     env.DB,
     `SELECT et.*, m.address AS mailbox_address, m.brand_label,
+            m.booking_tracking_script AS mailbox_tracking_script,
             COALESCE(NULLIF(m.display_name, ''), u.name, u.email) AS host_name,
             u.email AS user_email
        FROM booking_event_types et
@@ -2958,6 +2988,7 @@ export async function getPublicBookingDirectory(env: Env, domainName: string): P
 
   let brandName = domainRow.name;
   let brandLogoUrl: string | null = null;
+  let directoryTrackingScript: string | null = null;
   if (rows.length > 0) {
     const brand = await resolveDomainBrandForMailbox(env.DB, rows[0].mailbox_id, {
       appUrl: settings.appUrl,
@@ -2965,8 +2996,14 @@ export async function getPublicBookingDirectory(env: Env, domainName: string): P
     });
     brandName = brand.companyName;
     brandLogoUrl = brand.logoPath;
+    directoryTrackingScript =
+      rows.map((r) => (r.mailbox_tracking_script ?? '').trim()).find(Boolean) ?? null;
   } else {
-    const anyBox = await first<{ id: number }>(env.DB, 'SELECT id FROM mailboxes WHERE domain_id = ? LIMIT 1', domainRow.id);
+    const anyBox = await first<{ id: number; booking_tracking_script: string | null }>(
+      env.DB,
+      'SELECT id, booking_tracking_script FROM mailboxes WHERE domain_id = ? LIMIT 1',
+      domainRow.id,
+    );
     if (anyBox) {
       const brand = await resolveDomainBrandForMailbox(env.DB, anyBox.id, {
         appUrl: settings.appUrl,
@@ -2974,6 +3011,7 @@ export async function getPublicBookingDirectory(env: Env, domainName: string): P
       });
       brandName = brand.companyName;
       brandLogoUrl = brand.logoPath;
+      directoryTrackingScript = (anyBox.booking_tracking_script ?? '').trim() || null;
     }
   }
 
@@ -2982,6 +3020,7 @@ export async function getPublicBookingDirectory(env: Env, domainName: string): P
     brandName,
     brandLogoUrl,
     instanceName: settings.instanceName,
+    trackingScript: directoryTrackingScript,
     eventTypes: rows.map((r) => ({
       id: r.id,
       username: usernameFromEmail(r.user_email),
@@ -3008,6 +3047,7 @@ export async function resolvePublicEventByDomainSlug(
   const candidates = await all<ResolvedPublicEvent>(
     db,
     `SELECT et.*, m.address AS mailbox_address, m.display_name AS mailbox_display_name, m.brand_label AS mailbox_brand_label,
+            m.booking_tracking_script AS mailbox_tracking_script,
             COALESCE(NULLIF(m.display_name, ''), NULLIF(u.name, ''), u.email) AS host_name,
             u.name AS user_name,
             u.email AS user_email
@@ -3059,6 +3099,7 @@ export async function getPublicEventTypeByDomainSlug(
     instanceName: settings.instanceName,
     brandName: brand.companyName,
     brandLogoUrl: brand.logoPath,
+    trackingScript: resolveEffectiveTrackingScript(ev.tracking_script, ev.mailbox_tracking_script),
   };
 }
 

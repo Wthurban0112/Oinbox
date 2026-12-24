@@ -63,10 +63,11 @@ mail.get('/mailboxes', async (c) => {
       brand_label: string | null;
       brand_color: string | null;
       default_document_bcc: string | null;
+      booking_tracking_script: string | null;
       state: number;
     }>(
       c.env.DB,
-      `SELECT id, address, display_name, kind, signature, ai_auto_draft_enabled, proactive_followup_enabled, brand_label, brand_color, default_document_bcc, state FROM mailboxes WHERE id IN (${placeholders(ids.length)}) ORDER BY address`,
+      `SELECT id, address, display_name, kind, signature, ai_auto_draft_enabled, proactive_followup_enabled, brand_label, brand_color, default_document_bcc, booking_tracking_script, state FROM mailboxes WHERE id IN (${placeholders(ids.length)}) ORDER BY address`,
       ...ids,
     ),
     all<{ id: number; address: string; mailbox_id: number; is_primary: number; display_name: string | null }>(
@@ -94,6 +95,7 @@ mail.get('/mailboxes', async (c) => {
       brandLabel: b.brand_label ?? '',
       brandColor: b.brand_color || '#3b82f6',
       defaultDocumentBcc: b.default_document_bcc ?? '',
+      bookingTrackingScript: b.booking_tracking_script ?? '',
       state: b.state,
       addresses: addresses.filter((a) => a.mailbox_id === b.id).map((a) => ({ id: a.id, address: a.address, isPrimary: !!a.is_primary, displayName: a.display_name })),
       labels: labels.filter((l) => l.mailbox_id === b.id).map((l) => ({ id: l.id, name: l.name, color: l.color })),

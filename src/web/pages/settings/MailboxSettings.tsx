@@ -29,6 +29,7 @@ interface BoxSettings {
   brandLabel?: string | null;
   brandColor?: string;
   defaultDocumentBcc?: string | null;
+  bookingTrackingScript?: string | null;
   displayName: string;
   destinations: { address: string; verified: boolean }[];
 }
@@ -186,6 +187,19 @@ function Signature({ box }: { box: Mailbox }) {
               disabled={!box.canSend}
             />
           </Field>
+          <Field
+            label="Default Booking Page Tracking Script (Optional)"
+            hint="Paste a <script src=&quot;https://...&quot;></script> tag or raw https:// script URL to run on all public booking pages (/book/... & bookings.<domain>) for this business mailbox. Can be overridden per Event Type. Never loads in your private inbox."
+          >
+            <Textarea
+              value={s.bookingTrackingScript ?? ''}
+              rows={2}
+              className="font-mono text-xs"
+              onChange={(e) => setS({ ...s, bookingTrackingScript: e.target.value })}
+              placeholder='<script src="https://example.com/analytics.js"></script>'
+              disabled={!box.canSend}
+            />
+          </Field>
           <div className="flex justify-end">
             <Button
               variant="primary"
@@ -198,6 +212,7 @@ function Signature({ box }: { box: Mailbox }) {
                     brandLabel: (s.brandLabel ?? '').trim() || null,
                     brandColor: preview.color,
                     defaultDocumentBcc: (s.defaultDocumentBcc ?? '').trim() || null,
+                    bookingTrackingScript: (s.bookingTrackingScript ?? '').trim() || null,
                   },
                   'Business identity saved',
                 )

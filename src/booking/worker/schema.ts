@@ -21,6 +21,7 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         linked_signature_template_id TEXT,
         sender_mode TEXT NOT NULL DEFAULT 'user' CHECK (sender_mode IN ('user', 'company')),
         company_sender_prefix TEXT NOT NULL DEFAULT 'booking+invite',
+        tracking_script TEXT,
         created_at INTEGER NOT NULL,
         UNIQUE (user_id, slug)
       )`,
@@ -127,6 +128,12 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
         .run()
         .catch(() => undefined);
     }
+    if (!cols.has('tracking_script')) {
+      await db
+        .prepare('ALTER TABLE booking_event_types ADD COLUMN tracking_script TEXT')
+        .run()
+        .catch(() => undefined);
+    }
   }
 
   // Backfill additional_guests, sender identity, and direct calendar invite columns on existing live bookings tables.
@@ -202,6 +209,18 @@ export async function ensureBookingTables(db: D1Database): Promise<void> {
     if (!dCols.has('bookings_hostname')) {
       await db
         .prepare('ALTER TABLE domains ADD COLUMN bookings_hostname TEXT')
+        .run()
+        .catch(() => undefined);
+    }
+  }
+
+  // Backfill booking_tracking_script on existing live mailboxes tables.
+  const mailboxInfo = await db.prepare('PRAGMA table_info(mailboxes)').all<{ name: string }>();
+  if (mailboxInfo.results?.length) {
+    const mCols = new Set(mailboxInfo.results.map((c) => c.name));
+    if (!mCols.has('booking_tracking_script')) {
+      await db
+        .prepare('ALTER TABLE mailboxes ADD COLUMN booking_tracking_script TEXT')
         .run()
         .catch(() => undefined);
     }

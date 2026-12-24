@@ -8,11 +8,17 @@ import { ensureMigrated } from '../../worker/db/migrate';
 import { escapeHtml } from '../../worker/mail/html';
 import { BOOKING_LOCATION_LABELS } from '../shared/types';
 import { descriptionHtmlToPlainText } from '../shared/description';
+import { renderTrackingScriptsHeadHtml } from '../shared/tracking';
 import {
   getPublicBookingByCancelToken,
   getPublicBookingDirectory,
   getPublicEventTypeByDomainSlug,
 } from './service';
+
+// Relaxed CSP used ONLY on unauthenticated public booking pages (/book/* and bookings.<domain>/*)
+// so host-configured external analytics/tracking scripts execute cleanly without blocking.
+export const PUBLIC_BOOKING_CSP =
+  "default-src 'self' https: http: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: http:; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; font-src 'self' data: https: http:; connect-src 'self' https: http: wss: ws:; frame-src 'self' https: http:; object-src 'none'; base-uri 'self'; form-action 'self' https: http:; frame-ancestors 'none'; upgrade-insecure-requests";
 
 export function extractBookingsSubdomain(hostname: string): string | null {
   const clean = hostname.split(':')[0].trim().toLowerCase();
@@ -22,21 +28,39 @@ export function extractBookingsSubdomain(hostname: string): string | null {
   return domain;
 }
 
+export function isPublicBookingPageRequest(request: Request): boolean {
+  if (request.method !== 'GET' && request.method !== 'HEAD') return false;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (path.startsWith('/api/') || path.startsWith('/oi-assets/') || path.startsWith('/assets/')) {
+    return false;
+  }
+  return extractBookingsSubdomain(url.hostname) !== null || path.startsWith('/book/');
+}
+
 function htmlResponse(body: string, status = 200): Response {
   return new Response(body, {
     status,
     headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
+      'Content-Security-Policy': PUBLIC_BOOKING_CSP,
       'X-Content-Type-Options': 'nosniff',
     },
   });
 }
 
-function renderShell(title: string, brandName: string, brandLogoUrl: string | null, content: string): string {
+function renderShell(
+  title: string,
+  brandName: string,
+  brandLogoUrl: string | null,
+  content: string,
+  trackingScript?: string | null,
+): string {
   const logoHtml = brandLogoUrl
     ? `<img src="${escapeHtml(brandLogoUrl)}" alt="${escapeHtml(brandName)}" style="height:32px;max-width:180px;object-fit:contain;border-radius:6px" />`
     : '';
+  const trackingHtml = renderTrackingScriptsHeadHtml(trackingScript);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -50,7 +74,7 @@ function renderShell(title: string, brandName: string, brandLogoUrl: string | nu
     .card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;margin-bottom:14px}
     a.btn{display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:9px 16px;border-radius:8px;font-size:13px;font-weight:600}
     .muted{color:#475569;font-size:14px}
-  </style>
+  </style>${trackingHtml ? `\n  ${trackingHtml}` : ''}
 </head>
 <body>
   <div class="wrap">
@@ -93,7 +117,13 @@ export async function handleBookingsSubdomainRequest(request: Request, env: Env)
             .join('')
         : '<div class="card"><p class="muted" style="margin:0">No active booking event types are currently published for this domain.</p></div>';
       return htmlResponse(
-        renderShell(`${dir.brandName} · Bookings`, dir.brandName, dir.brandLogoUrl, `<h1 style="margin:0 0 16px 0;font-size:22px">Schedule a Meeting</h1>${cards}`),
+        renderShell(
+          `${dir.brandName} · Bookings`,
+          dir.brandName,
+          dir.brandLogoUrl,
+          `<h1 style="margin:0 0 16px 0;font-size:22px">Schedule a Meeting</h1>${cards}`,
+          dir.trackingScript,
+        ),
       );
     } catch {
       return htmlResponse(renderShell('Booking Portal Unavailable', domain, null, '<div class="card"><p class="muted">No booking portal found for this domain.</p></div>'), 404);
@@ -143,6 +173,7 @@ export async function handleBookingsSubdomainRequest(request: Request, env: Env)
           brand,
           info.brandLogoUrl ?? null,
           `<div class="card"><h1 style="margin:0 0 8px 0;font-size:20px">${escapeHtml(info.title)}</h1><p class="muted">${info.durationMinutes} min · ${escapeHtml(info.locationValue || BOOKING_LOCATION_LABELS[info.locationType])} · Host: ${escapeHtml(info.hostName)}</p>${summary ? `<p class="muted">${escapeHtml(summary)}</p>` : ''}</div>`,
+          info.trackingScript,
         ),
       );
     } catch {
