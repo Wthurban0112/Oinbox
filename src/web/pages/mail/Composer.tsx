@@ -41,6 +41,11 @@ import { Dialog, Menu, MenuItem, MenuLabel, MenuSeparator, useToast } from '../.
 import { Tooltip } from '../../components/ui/tooltip';
 import { RecipientInput } from './RecipientInput';
 import { PickTimeDialog } from './PickTimeDialog';
+import {
+  ComposerQuickInsertPopover,
+  QuickInsertToolbarButton,
+  useComposerQuickInsert,
+} from '../../../composer/web/ComposerQuickInsert';
 
 export interface ComposeAttachment {
   key: string;
@@ -201,12 +206,20 @@ export function Composer({
   const dirty = useRef(false);
   const saving = useRef<Promise<number | undefined> | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const quickInsertKeyDownRef = useRef<((e: KeyboardEvent) => boolean) | null>(null);
   const attachmentsOn = session?.storageMode === 'r2';
 
   const editor = useEditor({
-    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: true, HTMLAttributes: { rel: 'noopener noreferrer' } } }), SignatureBlock, Placeholder.configure({ placeholder: 'Write your message…' })],
+    extensions: [
+      StarterKit.configure({ link: { openOnClick: false, autolink: true, HTMLAttributes: { rel: 'noopener noreferrer' } } }),
+      SignatureBlock,
+      Placeholder.configure({ placeholder: 'Write your message… (type / for Quick Insert)' }),
+    ],
     content: initial.html,
     autofocus: variant === 'inline' ? 'start' : false,
+    editorProps: {
+      handleKeyDown: (_view, event) => Boolean(quickInsertKeyDownRef.current?.(event)),
+    },
     onUpdate: ({ editor: e }) => {
       dirty.current = true;
       // Read the HTML now: React runs updaters later, when this editor instance may already be
@@ -220,6 +233,19 @@ export function Composer({
     dirty.current = true;
     setState((s) => ({ ...s, ...patch }));
   };
+
+  const quickInsert = useComposerQuickInsert({
+    editor,
+    mailboxId: state.mailboxId,
+    toRecipients: state.to,
+    onAddRecipient: (addr) => {
+      dirty.current = true;
+      setState((s) => {
+        const exists = s.to.some((r) => r.address.toLowerCase() === addr.address.toLowerCase());
+        return exists ? s : { ...s, to: [...s.to, addr] };
+      });
+    },
+  });
 
   const payload = useCallback(
     (s: ComposeState) => ({
@@ -524,7 +550,26 @@ export function Composer({
         confirmLabel="Schedule send"
         onPick={(at) => send(at)}
       />
+      <ComposerQuickInsertPopover
+        editor={editor}
+        state={quickInsert.state}
+        mailboxId={state.mailboxId}
+        toRecipients={state.to}
+        onAddRecipient={quickInsert.onAddRecipient}
+        onClose={quickInsert.close}
+        onQueryChange={quickInsert.setButtonQuery}
+        triggerButtonRef={quickInsert.triggerButtonRef}
+        keyDownHandlerRef={quickInsertKeyDownRef}
+      />
     </div>
+  );
+
+  const quickInsertButton = (
+    <QuickInsertToolbarButton
+      buttonRef={quickInsert.triggerButtonRef}
+      active={quickInsert.state.open && quickInsert.state.mode === 'button'}
+      onClick={quickInsert.openFromButton}
+    />
   );
 
   if (inline) {
@@ -554,6 +599,7 @@ export function Composer({
             <Toolbar editor={editor} onLink={linkHandler} />
           </div>
           {attachButton}
+          {quickInsertButton}
           <div className="flex-1" />
           {status}
           {discardButton}
@@ -630,6 +676,7 @@ export function Composer({
         {sendButton}
         <span className="mx-2.5 font-mono text-[11px] font-medium text-faint max-sm:hidden">{isMac ? '⌘↵' : 'Ctrl ↵'}</span>
         {attachButton}
+        {quickInsertButton}
         <div className="flex-1" />
         {status}
         {discardButton}

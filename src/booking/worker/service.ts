@@ -2506,7 +2506,7 @@ function rowToSentInvite(r: BookingInviteLogRow): SentBookingInviteItem {
   };
 }
 
-async function recordSentBookingInvite(
+export async function recordSentBookingInvite(
   db: D1Database,
   payload: {
     userId: number;
