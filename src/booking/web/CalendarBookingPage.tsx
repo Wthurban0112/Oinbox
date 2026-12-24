@@ -29,7 +29,7 @@ import { useAction, useInvalidate } from '../../web/lib/hooks';
 import { copyText } from '../../web/lib/utils';
 import type { Mailbox } from '../../web/lib/types';
 import { Button } from '../../web/components/ui/button';
-import { Field, Input, Select, Switch } from '../../web/components/ui/form';
+import { Field, Input, Select, Switch, Textarea } from '../../web/components/ui/form';
 import { Alert, Badge, Card, EmptyState, PageHeader, PageSpinner, StatusPill } from '../../web/components/ui/misc';
 import { ConfirmDialog, Dialog, useToast } from '../../web/components/ui/overlay';
 import {
@@ -550,6 +550,7 @@ function EventTypeDialog({
   const [senderMode, setSenderMode] = useState<BookingSenderMode>(initial?.senderMode ?? 'user');
   const [companySenderPrefix, setCompanySenderPrefix] = useState<string>(initial?.companySenderPrefix ?? DEFAULT_COMPANY_SENDER_PREFIX);
   const [linkedTemplateId, setLinkedTemplateId] = useState<string>(initial?.linkedSignatureTemplateId ?? '');
+  const [trackingScript, setTrackingScript] = useState<string>(initial?.trackingScript ?? '');
 
   // Stored attachments (Edit mode) + queued local Files (Create mode)
   const [attachments, setAttachments] = useState<BookingEventAttachment[]>(initial?.attachments ?? []);
@@ -560,6 +561,7 @@ function EventTypeDialog({
   const [error, setError] = useState('');
 
   const selectedMailbox = mailboxes.find((m) => m.id === mailboxId) ?? mailboxes[0];
+  const inheritedMailboxScript = (selectedMailbox?.bookingTrackingScript || initial?.mailboxTrackingScript || '').trim();
 
   const totalCount = attachments.length + queuedFiles.length;
   const totalBytes =
@@ -644,6 +646,7 @@ function EventTypeDialog({
         senderMode,
         companySenderPrefix: companySenderPrefix.trim() || DEFAULT_COMPANY_SENDER_PREFIX,
         linkedSignatureTemplateId: linkedTemplateId || null,
+        trackingScript: trackingScript.trim() || null,
       };
       if (initial) {
         await patch(`/booking/event-types/${initial.id}`, payload);
@@ -843,6 +846,30 @@ function EventTypeDialog({
                 </div>
               )}
             </div>
+          </Field>
+
+          {/* Custom Tracking Script (Public Booking Pages Only) */}
+          <Field
+            label="Custom Tracking Script (Optional)"
+            hint={
+              inheritedMailboxScript && !trackingScript.trim()
+                ? 'Loaded ONLY on public booking pages (/book/... and bookings.<domain>). Leave blank to inherit this business mailbox’s default tracking script.'
+                : 'Paste a <script src="https://..."></script> tag or raw https:// script URL. Loaded ONLY on public booking pages — never inside your private inbox.'
+            }
+            className="sm:col-span-2"
+          >
+            <Textarea
+              value={trackingScript}
+              onChange={(e) => setTrackingScript(e.target.value)}
+              rows={2}
+              className="font-mono text-xs"
+              placeholder='<script src="https://example.com/analytics.js"></script>'
+            />
+            {inheritedMailboxScript && !trackingScript.trim() && (
+              <div className="mt-1.5 rounded-md border border-border bg-surface-2/50 px-2.5 py-1.5 font-mono text-[11px] text-muted">
+                Inheriting mailbox default: <span className="text-fg">{inheritedMailboxScript.slice(0, 120)}{inheritedMailboxScript.length > 120 ? '…' : ''}</span>
+              </div>
+            )}
           </Field>
         </div>
       </form>

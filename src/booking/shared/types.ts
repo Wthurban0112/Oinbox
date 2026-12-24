@@ -100,6 +100,8 @@ export interface BookingEventType {
   attachments: BookingEventAttachment[];
   linkedSignatureTemplateId: string | null;
   linkedSignatureTemplateTitle: string | null;
+  trackingScript: string | null;
+  mailboxTrackingScript: string | null;
   upcomingCount: number;
   bookingPath: string; // /book/:username/:slug
   bookingUrl: string;
@@ -165,6 +167,7 @@ export interface PublicBookingEventInfo {
   instanceName: string;
   brandName?: string | null;
   brandLogoUrl?: string | null;
+  trackingScript?: string | null;
 }
 
 export interface PublicBookingDirectory {
@@ -172,6 +175,7 @@ export interface PublicBookingDirectory {
   brandName: string;
   brandLogoUrl: string | null;
   instanceName: string;
+  trackingScript?: string | null;
   eventTypes: Array<{
     id: number;
     username: string;

@@ -10,6 +10,10 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   Strict-Transport-Security: max-age=31536000; includeSubDomains
 
+/book/*
+  Cache-Control: no-cache
+  Content-Security-Policy: default-src 'self' https: http: data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https: http:; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; font-src 'self' data: https: http:; connect-src 'self' https: http: wss: ws:; frame-src 'self' https: http:; object-src 'none'; base-uri 'self'; form-action 'self' https: http:; frame-ancestors 'none'; upgrade-insecure-requests
+
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 

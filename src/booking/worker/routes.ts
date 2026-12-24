@@ -72,6 +72,7 @@ const eventTypeSchema = z.object({
   senderMode: z.enum(['user', 'company']).optional(),
   companySenderPrefix: z.string().trim().max(64).optional(),
   linkedSignatureTemplateId: z.string().trim().max(64).nullable().optional(),
+  trackingScript: z.string().max(16_000).nullable().optional(),
   timezone: z.string().trim().max(80).optional(),
 });
 

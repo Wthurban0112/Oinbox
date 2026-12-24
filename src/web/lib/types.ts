@@ -43,6 +43,7 @@ export interface Mailbox {
   brandLabel?: string;
   brandColor?: string;
   defaultDocumentBcc?: string;
+  bookingTrackingScript?: string;
   state: number;
   addresses: { id: number; address: string; isPrimary: boolean; displayName: string | null }[];
   labels: Label[];

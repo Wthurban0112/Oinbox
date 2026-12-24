@@ -5,6 +5,7 @@ import { badRequest, conflict, notFound } from '../lib/errors';
 import { isValidAddress, normalizeAddress, VALID_LOCAL_PART } from '../mail/address';
 import { sanitizeSignature } from '../mail/signature';
 import { parseJson } from '../lib/json';
+import { validateAndNormalizeTrackingScript } from '../../booking/shared/tracking';
 
 export interface MailboxRow {
   id: number;
@@ -21,6 +22,7 @@ export interface MailboxRow {
   brand_label?: string | null;
   brand_color?: string | null;
   default_document_bcc?: string | null;
+  booking_tracking_script?: string | null;
   state: number;
   created_at: number;
 }
@@ -204,6 +206,7 @@ export async function updateMailbox(
     brandLabel?: string | null;
     brandColor?: string;
     defaultDocumentBcc?: string | null;
+    bookingTrackingScript?: string | null;
   },
 ): Promise<void> {
   const m = await getMailbox(db, id);
@@ -228,9 +231,17 @@ export async function updateMailbox(
       nextDefaultDocBcc = parsed.slice(0, 10).join(', ') || null;
     }
   }
+  let nextBookingTrackingScript: string | null = m.booking_tracking_script ?? null;
+  if (patch.bookingTrackingScript !== undefined) {
+    try {
+      nextBookingTrackingScript = validateAndNormalizeTrackingScript(patch.bookingTrackingScript);
+    } catch (e) {
+      throw badRequest(e instanceof Error ? e.message : 'Invalid tracking script.');
+    }
+  }
   await run(
     db,
-    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, proactive_followup_enabled = ?, custom_ai_prompt = ?, brand_label = ?, brand_color = ?, default_document_bcc = ? WHERE id = ?',
+    'UPDATE mailboxes SET display_name = ?, kind = ?, signature = ?, auto_reply = ?, forward_to = ?, ai_auto_draft_enabled = ?, proactive_followup_enabled = ?, custom_ai_prompt = ?, brand_label = ?, brand_color = ?, default_document_bcc = ?, booking_tracking_script = ? WHERE id = ?',
     patch.displayName?.trim() ?? m.display_name,
     patch.kind ?? m.kind,
     patch.signature === undefined ? m.signature : await sanitizeSignature(patch.signature),
@@ -242,6 +253,7 @@ export async function updateMailbox(
     nextBrandLabel,
     nextBrandColor,
     nextDefaultDocBcc,
+    nextBookingTrackingScript,
     id,
   );
 }
@@ -257,6 +269,7 @@ export function mailboxSettings(m: MailboxRow) {
     brandLabel: m.brand_label ?? '',
     brandColor: m.brand_color || '#3b82f6',
     defaultDocumentBcc: m.default_document_bcc ?? '',
+    bookingTrackingScript: m.booking_tracking_script ?? '',
   };
 }
 
